@@ -63,10 +63,10 @@ func CmdClient() *cobra.Command {
 		},
 		SilenceUsage: true,
 	}
-	cmd.Flags().StringVar((*string)(&mode), "mode", string(config.ProxyModeFull), "Traffic mode, full: bypass all traffic, split: bypass traffic intelligent")
+	cmd.Flags().StringVar((*string)(&mode), "mode", string(config.ProxyModeSplit), "Traffic mode, full: bypass all traffic, split: bypass traffic intelligent")
 	cmd.Flags().IntVarP(&config.TCPPort, "tcp-port", "t", config.TCPPort, "The tcp port of remote linux server")
 	cmd.Flags().IntVarP(&config.UDPPort, "udp-port", "u", config.UDPPort, "The udp port of remote linux server")
-	cmd.Flags().StringVar((*string)(&stack), "stack", string(config.DualStack), string("Network stack. ["+config.SingleStackIPv4+"|"+config.SingleStackIPv6+"|"+config.DualStack+"]"))
+	cmd.Flags().StringVar((*string)(&stack), "stack", string(config.SingleStackIPv4), string("Network stack. ["+config.SingleStackIPv4+"|"+config.SingleStackIPv6+"|"+config.DualStack+"]"))
 	cmd.Flags().StringArrayVar(&extraCIDR, "extra-cidr", []string{}, "CIDR string, eg: --cidr 192.168.0.159/24 --cidr 192.168.1.160/32")
 	addSshFlags(cmd, &sshConf)
 	return cmd
