@@ -75,6 +75,9 @@ func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) stack.LinkEnd
 				log.Debugf("[TUN-gvisor] unknown packet version %d", version)
 				continue
 			}
+			if ipProtocol != int(layers.IPProtocolUDP) && ipProtocol != int(layers.IPProtocolUDPLite) && ipProtocol != int(layers.IPProtocolTCP) {
+				continue
+			}
 			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
 				ReserveHeaderBytes: 0,
 				Payload:            buffer.MakeWithData(bytes[:read]),

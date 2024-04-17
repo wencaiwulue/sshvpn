@@ -1,7 +1,6 @@
 package dns
 
 import (
-	"context"
 	"time"
 
 	miekgdns "github.com/miekg/dns"
@@ -17,28 +16,28 @@ var (
 )
 
 type server struct {
-	dnsCache      *cache.LRUExpireCache
-	needForward   func(domain string) bool
-	localServer   string
-	localClient   *miekgdns.Client
-	forwardServer string
-	forwardClient *miekgdns.Client
-	addRoute      func(msg *miekgdns.Msg)
-	fwdSem        *semaphore.Weighted // Limit the number of concurrent external DNS requests in-flight
-	logInterval   rate.Sometimes      // Rate-limit logging about hitting the fwdSem limit
+	dnsCache         *cache.LRUExpireCache
+	localServer      string
+	localClient      *miekgdns.Client
+	forwardServer    string
+	forwardClient    *miekgdns.Client
+	needForward      func(domain string) bool
+	afterForwardFunc func(msg *miekgdns.Msg)
+	fwdSem           *semaphore.Weighted // Limit the number of concurrent external DNS requests in-flight
+	logInterval      rate.Sometimes      // Rate-limit logging about hitting the fwdSem limit
 }
 
-func NewDNSServer(network, address string, needForward func(domain string) bool, addRoute func(msg *miekgdns.Msg), forwardServer, localServer string) error {
+func ListenAndServe(network, address string, localServer, forwardServer string, needForward func(domain string) bool, afterForwardFunc func(msg *miekgdns.Msg)) error {
 	return miekgdns.ListenAndServe(address, network, &server{
-		dnsCache:      cache.NewLRUExpireCache(1000),
-		needForward:   needForward,
-		localServer:   localServer,
-		localClient:   &miekgdns.Client{Net: "udp", Timeout: time.Second * 30},
-		forwardServer: forwardServer,
-		forwardClient: &miekgdns.Client{Net: "udp", Timeout: time.Second * 30},
-		addRoute:      addRoute,
-		fwdSem:        semaphore.NewWeighted(maxConcurrent),
-		logInterval:   rate.Sometimes{Interval: logInterval},
+		dnsCache:         cache.NewLRUExpireCache(1000),
+		needForward:      needForward,
+		localServer:      localServer,
+		localClient:      &miekgdns.Client{Net: "udp", Timeout: time.Second * 30},
+		forwardServer:    forwardServer,
+		forwardClient:    &miekgdns.Client{Net: "udp", Timeout: time.Second * 30},
+		afterForwardFunc: afterForwardFunc,
+		fwdSem:           semaphore.NewWeighted(maxConcurrent),
+		logInterval:      rate.Sometimes{Interval: logInterval},
 	})
 }
 
@@ -47,15 +46,13 @@ func (s *server) ServeDNS(w miekgdns.ResponseWriter, msg *miekgdns.Msg) {
 	if len(msg.Question) == 0 {
 		return
 	}
-	timeout, cancelFunc := context.WithTimeout(context.Background(), time.Second*10)
-	defer cancelFunc()
 	var answer *miekgdns.Msg
 	var err error
 	if s.needForward(msg.Question[0].Name) {
-		answer, _, err = s.forwardClient.ExchangeContext(timeout, msg, s.forwardServer)
-		s.addRoute(answer)
+		answer, _, err = s.forwardClient.Exchange(msg, s.forwardServer)
+		s.afterForwardFunc(answer)
 	} else {
-		answer, _, err = s.localClient.ExchangeContext(timeout, msg, s.localServer)
+		answer, _, err = s.localClient.Exchange(msg, s.localServer)
 	}
 	if err != nil {
 		log.Warnf("lookup dns failed: %v", err)
