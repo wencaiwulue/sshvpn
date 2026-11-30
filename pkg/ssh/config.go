@@ -1,0 +1,49 @@
+package ssh
+
+import "net"
+
+// SshConfig holds the configuration for an SSH connection including authentication credentials and jump host settings.
+type SshConfig struct {
+	Addr        string
+	User        string
+	Password    string
+	Keyfile     string
+	Jump        string
+	ConfigAlias string
+	// GSSAPI
+	GSSAPIKeytabConf string
+	GSSAPIPassword   string
+	GSSAPICacheFile  string
+}
+
+// IsEmpty reports whether the SSH config has no address, alias, or jump host configured.
+func (conf SshConfig) IsEmpty() bool {
+	return conf.ConfigAlias == "" && conf.Addr == "" && conf.Jump == ""
+}
+
+// IsLoopback TODO support alias and proxyJump
+func (conf SshConfig) IsLoopback() bool {
+	for _, ip := range conf.Host() {
+		if ip.IsLoopback() {
+			return true
+		}
+	}
+	return false
+}
+
+// Host resolves the SSH server address to a list of IP addresses via DNS lookup.
+func (conf SshConfig) Host() []net.IP {
+	if conf.Addr != "" {
+		var host string
+		var err error
+		if host, _, err = net.SplitHostPort(conf.Addr); err != nil {
+			host = conf.Addr
+		}
+		ip, err := net.LookupIP(host)
+		if err != nil {
+			return []net.IP{}
+		}
+		return ip
+	}
+	return []net.IP{}
+}
