@@ -265,7 +265,6 @@ TUN device (`/dev/net/tun`), so the Linux TUN/route/resolv.conf code paths are
 exercised in CI without a physical Linux host. `make smoke-test` above remains
 the way to validate against a real external SSH server.
 
-
 ## Architecture
 
 Architecture can be found [here](/docs/en/Architecture.md).

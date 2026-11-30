@@ -144,10 +144,11 @@ func TestTunnelUDPFlowThroughRealSshd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// two framed datagrams, paced (write, then read the echo): the
-	// [len:2][data] framing is exactly what datagram semantics require, so
-	// each echo must come back as one datagram of exactly the sent bytes —
-	// the v1.0.0 merge bug would return the datagrams glued together here.
+	// two framed datagrams, paced (write, then read the echo) because socat's
+	// PIPE echo coalesces concurrent writes; each echo must come back as one
+	// datagram of exactly the sent bytes. Note: adjacency-boundary regressions
+	// are guarded at the unit level (TestDatagramSequentialReadsPreserveBoundaries);
+	// this paced form exercises the full path but not back-to-back framing.
 	_ = stream.SetReadDeadline(time.Now().Add(10 * time.Second))
 	for _, want := range []string{"first udp datagram", "second"} {
 		if err := netstack.WriteDatagram(stream, []byte(want)); err != nil {
