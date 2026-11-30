@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -37,7 +38,11 @@ func CmdServer() *cobra.Command {
 			defer cancel()
 			go func() {
 				signals := make(chan os.Signal, 1)
-				signal.Notify(signals, os.Interrupt)
+				// SIGTERM: systemd's default stop signal. Handle it so
+				// `systemctl stop sshvpn-server` shuts down gracefully (the
+				// server owns no host state, but systemd unit users expect a
+				// clean stop rather than an immediate runtime kill).
+				signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 				<-signals
 				cancel()
 			}()

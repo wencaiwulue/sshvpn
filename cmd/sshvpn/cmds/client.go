@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -91,7 +92,12 @@ func CmdClient() *cobra.Command {
 			defer cancel()
 			go func() {
 				signals := make(chan os.Signal, 1)
-				signal.Notify(signals, os.Interrupt)
+				// SIGTERM must be handled so `systemctl stop/restart
+				// sshvpn-client` runs the deferred cleanup chain (TUN, routes,
+				// resolv.conf restore). Without a SIGTERM handler the Go
+				// runtime terminates the process immediately and skips every
+				// defer, leaving /etc/resolv.conf pointing at the dead tunnel.
+				signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 				<-signals
 				cancel()
 			}()

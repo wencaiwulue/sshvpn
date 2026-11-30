@@ -47,7 +47,10 @@ jobs:
       - name: Collect Release Info
         run: |
           echo "${{ steps.create_release.outputs.upload_url }}" >> UPLOAD_URL
-          echo ${{ env.RELEASE_VERSION }} >> RELEASE_VERSION
+          # RELEASE_VERSION must come from the pushed tag (GITHUB_REF_NAME);
+          # env.RELEASE_VERSION was never defined at workflow level, which
+          # produced an empty published artifact.
+          echo "${GITHUB_REF_NAME}" >> RELEASE_VERSION
           git reset --hard
 
       - name: Upload RELEASE_VERSION
