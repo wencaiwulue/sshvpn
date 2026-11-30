@@ -19,3 +19,10 @@
 - No more kubevpn/docker/k8s dependencies; all needed code extracted in-tree
 - Module path fixed: github.com/wencaiwulue/sshvpn
 - Unit + end-to-end test coverage, CI with lint and e2e
+
+## Known limitations
+- The SSH client does not verify the server host key (inherited from v1.0.0);
+  user authentication is enforced, but the connection is exposed to MITM by an
+  on-path attacker. Use trusted networks or sshd-layer measures (host
+  certificates / allow-lists) until host-key pinning against `known_hosts`
+  lands in v1.2 (see the Security section of the README).

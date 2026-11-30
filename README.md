@@ -26,9 +26,10 @@ A safety virtual personal network over SSH and Gvisor
 2. [Configuration](./README.md#configuration)
 3. [Functions](./README.md#functions)
 4. [Run as a systemd service](./README.md#run-as-a-systemd-service)
-5. [Development and testing](./README.md#development-and-testing)
-6. [Architecture](./README.md#architecture)
-7. [Roadmap](./README.md#roadmap)
+5. [Security](./README.md#security)
+6. [Development and testing](./README.md#development-and-testing)
+7. [Architecture](./README.md#architecture)
+8. [Roadmap](./README.md#roadmap)
 
 ## QuickStart
 
@@ -225,6 +226,18 @@ read-only under `ProtectSystem=strict` + `ProtectHome`. The server config is
 read by a `DynamicUser`, so keep `/etc/sshvpn/server.yaml` root-owned and world
 readable (`0644`).
 
+## Security
+
+**Host key verification is not performed.** The SSH connection currently
+accepts any server host key (equivalent to `ssh -o StrictHostKeyChecking=no`).
+User authentication is still fully enforced (password / key / GSSAPI), but an
+on-path attacker who can intercept the connection can impersonate the SSH
+server (MITM) and transparently capture or modify all VPN traffic — strictly
+weaker than what the `ssh` CLI gives you. Until host-key pinning against
+`known_hosts` lands (planned for v1.2), run sshvpn only over trusted networks,
+or restrict exposure at the sshd layer (SSH host certificates, allow-listing,
+or a dedicated port-forwarding jump host).
+
 ## Development and testing
 
 ```shell
@@ -245,6 +258,7 @@ Caveat: the test asserts that the public egress IP changes once the tunnel is
 up. That assertion can false-negative when the test machine and the SSH server
 share the same public egress IP (e.g. both behind the same NAT/office exit) —
 the tunnel works, but the IP does not change.
+
 
 ## Architecture
 

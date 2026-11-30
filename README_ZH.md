@@ -26,9 +26,10 @@ A safety virtual personal network over SSH and Gvisor
 2. [配置文件](./README_ZH.md#配置文件)
 3. [功能](./README_ZH.md#功能)
 4. [以 systemd 服务运行](./README_ZH.md#以-systemd-服务运行)
-5. [开发与测试](./README_ZH.md#开发与测试)
-6. [架构](./README_ZH.md#架构)
-7. [Roadmap](./README_ZH.md#roadmap)
+5. [安全性](./README_ZH.md#安全性)
+6. [开发与测试](./README_ZH.md#开发与测试)
+7. [架构](./README_ZH.md#架构)
+8. [Roadmap](./README_ZH.md#roadmap)
 
 ## 快速开始
 
@@ -216,6 +217,16 @@ Linux 上 client 会改写 `/etc/resolv.conf`，把 DNS 指向隧道 —— 这�
 `ProtectSystem=strict` + `ProtectHome` 加固下其余路径仍然只读。server 配置由
 `DynamicUser` 读取，因此 `/etc/sshvpn/server.yaml` 需保持 root 所有、其他用户
 可读（`0644`）。
+
+## 安全性
+
+**当前不校验 SSH 主机密钥（host key）。** SSH 连接目前接受任意服务器主机
+密钥（等价于 `ssh -o StrictHostKeyChecking=no`）。用户认证（密码 / 密钥 /
+GSSAPI）仍然完整有效，但能够拦截链路的中间人攻击者可以冒充 SSH server
+（MITM），透明地截获或篡改全部 VPN 流量 —— 这比 `ssh` 命令行的默认保证要弱。
+在 v1.2 引入基于 `known_hosts` 的主机密钥校验之前，请仅在可信网络中使用
+sshvpn，或在 sshd 层面收窄暴露面（SSH 主机证书、来源白名单、或专用的
+仅端口转发的跳板机）。
 
 ## 开发与测试
 
