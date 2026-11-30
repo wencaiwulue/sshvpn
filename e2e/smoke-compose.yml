@@ -1,0 +1,54 @@
+# Tier-B Linux TUN smoke stack: the REAL sshvpn client runs in a privileged
+# container (kernel TUN device via /dev/net/tun), connects to sshd, and routes
+# traffic to httpbin, which lives on a docker network the client is NOT
+# attached to (docker isolates different bridge networks). The only path from
+# client to httpbin is through the tunnel, so an HTTP 200 proves the TUN path
+# carried the traffic. Driven by e2e/smoke-linux.sh (`make smoke-linux`).
+name: sshvpn-smoke
+
+services:
+  sshd:
+    build: ./sshd
+    networks:
+      - tunnelnet
+      - targetnet
+    volumes:
+      - ../bin/sshvpn:/usr/local/bin/sshvpn:ro
+      - ./server-config.yaml:/etc/sshvpn/server.yaml:ro
+    command: >
+      sh -c "/usr/sbin/sshd -D -e &
+             exec sshvpn server --config /etc/sshvpn/server.yaml"
+
+  httpbin:
+    image: mccutchen/go-httpbin:latest
+    command: ["-port", "80"]
+    networks:
+      targetnet:
+        ipv4_address: 172.28.2.100
+
+  client:
+    build: ./client
+    # privileged: the client needs /dev/net/tun, CAP_NET_ADMIN for the
+    # device/routes, and the ability to unmount docker's bind-mounted
+    # /etc/resolv.conf so the client's atomic resolv.conf rewrite (temp file
+    # + rename in /etc) can rename over it.
+    privileged: true
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - ../bin/sshvpn:/usr/local/bin/sshvpn:ro
+    networks:
+      - tunnelnet
+
+networks:
+  # SSH leg: client <-> sshd
+  tunnelnet:
+    ipam:
+      config:
+        - subnet: 172.28.1.0/24
+  # tunneled leg: sshd <-> httpbin. Deliberately NOT attached to the client:
+  # unreachable without the tunnel (docker isolates different bridges).
+  targetnet:
+    ipam:
+      config:
+        - subnet: 172.28.2.0/24

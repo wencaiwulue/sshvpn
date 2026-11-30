@@ -259,6 +259,12 @@ up. That assertion can false-negative when the test machine and the SSH server
 share the same public egress IP (e.g. both behind the same NAT/office exit) —
 the tunnel works, but the IP does not change.
 
+`make smoke-linux` is the automated Linux variant: it runs the same kind of
+real-client test inside a privileged docker container that gets a real kernel
+TUN device (`/dev/net/tun`), so the Linux TUN/route/resolv.conf code paths are
+exercised in CI without a physical Linux host. `make smoke-test` above remains
+the way to validate against a real external SSH server.
+
 
 ## Architecture
 

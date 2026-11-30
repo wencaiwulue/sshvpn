@@ -93,4 +93,10 @@ test-e2e:
 .PHONY: smoke-test
 smoke-test:
 	./e2e/smoke.sh
+
+# Tier-B Linux TUN smoke: the real client with a kernel TUN device inside a
+# privileged docker container (docker engine with /dev/net/tun required).
+.PHONY: smoke-linux
+smoke-linux:
+	./e2e/smoke-linux.sh
 # ---------e2e-----------

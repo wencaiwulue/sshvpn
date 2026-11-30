@@ -28,3 +28,19 @@ jobs:
 
       - name: E2E
         run: make test-e2e
+
+  smoke-linux:
+    name: Linux client TUN smoke (tier-B)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      # Run the REAL client with a TUN device in a privileged container
+      # (ubuntu-latest runners expose /dev/net/tun): the linux TUN/route/
+      # resolv.conf code paths (pkg/tun, pkg/dns) get real runtime evidence.
+      - name: Linux TUN smoke
+        run: make smoke-linux

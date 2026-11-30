@@ -247,6 +247,11 @@ SSHVPN_SSH_ADDR=user@host:22 SSHVPN_SSH_PASSWORD=xxx make smoke-test
 共用同一公网出口 IP 时（例如都在同一个 NAT/办公网出口后面），该断言可能
 误报失败 —— 隧道实际是通的，只是 IP 没变。
 
+`make smoke-linux` 是自动化的 Linux 版本：在特权 docker 容器内（分配真实内核
+TUN 设备 `/dev/net/tun`）运行同样的真实 client 测试，因此 Linux 的
+TUN/路由/resolv.conf 代码路径可以在 CI 中验证，无需物理 Linux 机器。上面的
+`make smoke-test` 仍然是对接真实外部 SSH server 的验证方式。
+
 ## 架构
 
 架构可以从这里找到 [这里](/docs/zh/Architecture.md).
