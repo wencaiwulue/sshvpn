@@ -8,7 +8,7 @@ GOARCH := $(shell go env GOHOSTARCH)
 TARGET := sshvpn-${GOOS}-${GOARCH}
 OS_ARCH := ${GOOS}/${GOARCH}
 
-BASE := github.com/wencaiwulue/tlstunnel
+BASE := github.com/wencaiwulue/sshvpn
 FOLDER := ${BASE}/cmd/sshvpn
 BUILD_DIR := ./build
 OUTPUT_DIR := ./bin
@@ -74,3 +74,29 @@ sshvpn-linux-386:
 	CGO_ENABLED=0 GOOS=linux GOARCH=386 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
 	chmod +x $(OUTPUT_DIR)/sshvpn
 # ---------linux-----------
+# ---------e2e-----------
+# Architecture of the docker engine the containers will run on (amd64 in CI,
+# arm64 on Apple Silicon Docker Desktop). The server binary mounted into the
+# container must match it.
+DOCKER_GOARCH := $(shell docker version --format '{{.Server.Arch}}' 2>/dev/null)
+
+.PHONY: test-e2e
+test-e2e:
+	@if [ -z "$(DOCKER_GOARCH)" ]; then \
+		echo "error: docker daemon not reachable; needed for test-e2e (could not detect engine arch via 'docker version')" >&2; \
+		exit 1; \
+	fi
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) go build -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
+	cd e2e && docker compose up -d --build
+	go test -tags e2e -v ./e2e/ -count=1; rc=$$?; cd e2e && docker compose down -v; exit $$rc
+
+.PHONY: smoke-test
+smoke-test:
+	./e2e/smoke.sh
+
+# Tier-B Linux TUN smoke: the real client with a kernel TUN device inside a
+# privileged docker container (docker engine with /dev/net/tun required).
+.PHONY: smoke-linux
+smoke-linux:
+	./e2e/smoke-linux.sh
+# ---------e2e-----------

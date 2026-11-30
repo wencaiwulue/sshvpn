@@ -1,0 +1,21 @@
+[Unit]
+Description=SSHVPN Client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/sshvpn client --config /etc/sshvpn/client.yaml
+Restart=on-failure
+RestartSec=3
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+# The client rewrites /etc/resolv.conf atomically (temp file in /etc + rename),
+# so the /etc directory itself must be writable; a per-file grant on
+# /etc/resolv.conf is not enough. /usr, /boot, and home stay read-only
+# (ProtectSystem=strict + ProtectHome).
+ReadWritePaths=/etc
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

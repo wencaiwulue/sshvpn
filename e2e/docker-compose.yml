@@ -1,0 +1,21 @@
+services:
+  sshd:
+    build: ./sshd
+    ports:
+      # 2223 rather than 2222: the dev machine has a stale Docker Desktop
+      # port-2222 forward that resets connections; 2223 is clean everywhere.
+      - "2223:22"
+    volumes:
+      - ../bin/sshvpn:/usr/local/bin/sshvpn:ro
+      - ./server-config.yaml:/etc/sshvpn/server.yaml:ro
+    command: >
+      sh -c "/usr/sbin/sshd -D -e &
+             socat UDP4-LISTEN:7777,fork PIPE &
+             exec sshvpn server --config /etc/sshvpn/server.yaml"
+  httpbin:
+    image: mccutchen/go-httpbin:latest
+    # go-httpbin listens on 8080 by default; run it on 80 as the tunnel target
+    # (the image entrypoint is /usr/bin/go-httpbin, so only flags go here)
+    command: ["-port", "80"]
+    expose:
+      - "80"

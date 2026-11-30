@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/gopacket/layers"
 	log "github.com/sirupsen/logrus"
-	"github.com/wencaiwulue/kubevpn/v2/pkg/config"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -15,6 +14,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+
+	"github.com/wencaiwulue/sshvpn/pkg/config"
 )
 
 var _ stack.LinkEndpoint = (*tunEndpoint)(nil)
@@ -25,7 +26,6 @@ type tunEndpoint struct {
 	tun      net.Conn
 	once     sync.Once
 	endpoint *channel.Endpoint
-	engine   config.Engine
 }
 
 // WritePackets writes packets. Must not be called with an empty list of
@@ -82,21 +82,27 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				default:
 				}
 				read := e.endpoint.ReadContext(e.ctx)
-				if !read.IsNil() {
-					bb := read.ToView().AsSlice()
-					_, err := e.tun.Write(bb)
-					if err != nil {
-						log.Fatalf("[TUN] Fatal: failed to write data to tun device: %v", err)
-					}
+				if read == nil {
+					// Context cancelled or the endpoint's queue was closed
+					// (stack teardown): stop the pump.
+					return
+				}
+				bb := read.ToView().AsSlice()
+				_, err := e.tun.Write(bb)
+				if err != nil {
+					log.Fatalf("[TUN] Fatal: failed to write data to tun device: %v", err)
 				}
 			}
 		}()
 		// tun --> dispatcher
 		go func() {
 			// full(all use gvisor), mix(cluster network use gvisor), raw(not use gvisor)
+			// The buffer is reused across reads: buffer.MakeWithData below copies
+			// the packet into gvisor's own storage before InjectInbound, so the
+			// read buffer is free for the next tun read.
+			buf := make([]byte, config.LPoolSize)
 			for {
-				bytes := config.LPool.Get().([]byte)[:]
-				read, err := e.tun.Read(bytes[:])
+				read, err := e.tun.Read(buf)
 				if err != nil {
 					// if context is still going
 					if e.ctx.Err() == nil {
@@ -116,10 +122,10 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				var src, dst net.IP
 				// TUN interface with IFF_NO_PI enabled, thus
 				// we need to determine protocol from version field
-				version := bytes[0] >> 4
+				version := buf[0] >> 4
 				if version == 4 {
 					protocol = header.IPv4ProtocolNumber
-					ipHeader, err := ipv4.ParseHeader(bytes[:read])
+					ipHeader, err := ipv4.ParseHeader(buf[:read])
 					if err != nil {
 						log.Errorf("parse ipv4 header failed: %s", err.Error())
 						continue
@@ -129,7 +135,7 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 					dst = ipHeader.Dst
 				} else if version == 6 {
 					protocol = header.IPv6ProtocolNumber
-					ipHeader, err := ipv6.ParseHeader(bytes[:read])
+					ipHeader, err := ipv6.ParseHeader(buf[:read])
 					if err != nil {
 						log.Errorf("parse ipv6 header failed: %s", err.Error())
 						continue
@@ -148,10 +154,8 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				if ipProtocol == int(layers.IPProtocolUDP) || ipProtocol == int(layers.IPProtocolUDPLite) || ipProtocol == int(layers.IPProtocolTCP) {
 					pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
 						ReserveHeaderBytes: 0,
-						Payload:            buffer.MakeWithData(bytes[:read]),
+						Payload:            buffer.MakeWithData(buf[:read]),
 					})
-					//defer pkt.DecRef()
-					config.LPool.Put(bytes[:])
 					e.endpoint.InjectInbound(protocol, pkt)
 					log.Debugf("[TUN-%s] IP-Protocol: %s, SRC: %s, DST: %s, Length: %d", layers.IPProtocol(ipProtocol).String(), layers.IPProtocol(ipProtocol).String(), src.String(), dst, read)
 				} else {
@@ -176,7 +180,6 @@ func (e *tunEndpoint) IsAttached() bool {
 // Wait will not block if the endpoint hasn't started any goroutines
 // yet, even if it might later.
 func (e *tunEndpoint) Wait() {
-	return
 }
 
 // ARPHardwareType returns the ARPHRD_TYPE of the link endpoint.
@@ -188,8 +191,34 @@ func (e *tunEndpoint) ARPHardwareType() header.ARPHardwareType {
 }
 
 // AddHeader adds a link layer header to the packet if required.
-func (e *tunEndpoint) AddHeader(ptr stack.PacketBufferPtr) {
-	return
+func (e *tunEndpoint) AddHeader(pkt *stack.PacketBuffer) {
+}
+
+// ParseHeader parses the link layer header of the packet. The endpoint adds
+// no link header, so parsing always succeeds.
+func (e *tunEndpoint) ParseHeader(pkt *stack.PacketBuffer) bool {
+	return true
+}
+
+// SetMTU updates the maximum transmission unit for the endpoint.
+func (e *tunEndpoint) SetMTU(mtu uint32) {
+	e.endpoint.SetMTU(mtu)
+}
+
+// SetLinkAddress updates the link address (typically a MAC) of the endpoint.
+func (e *tunEndpoint) SetLinkAddress(addr tcpip.LinkAddress) {
+	e.endpoint.SetLinkAddress(addr)
+}
+
+// Close closes the endpoint. The queue->tun pump goroutine observes the
+// closed queue (a nil read) and exits.
+func (e *tunEndpoint) Close() {
+	e.endpoint.Close()
+}
+
+// SetOnCloseAction sets the action executed before closing the endpoint. The
+// TUN device is owned by the caller, so there is nothing to destroy.
+func (e *tunEndpoint) SetOnCloseAction(func()) {
 }
 
 func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) stack.LinkEndpoint {

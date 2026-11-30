@@ -1,0 +1,29 @@
+version: "2"
+
+# Minimal config: the standard linter set, with a few documented exclusions
+# for teardown-path noise the default run flags.
+linters:
+  default: standard
+  exclusions:
+    rules:
+      # Deferred Close() on teardown paths: the error is not actionable
+      # while unwinding.
+      - linters: [errcheck]
+        source: "^\\s*defer .*\\.Close\\(\\)$"
+      # Test cleanup: closing test resources without checking is idiomatic.
+      - linters: [errcheck]
+        path: "_test\\.go$"
+      # Error-channel drains (pipe() in pkg/netstack/handler.go): the
+      # receive only acts as a completion barrier; both errors are
+      # deliberately discarded — nothing is propagated, and both peers are
+      # closed unconditionally right after.
+      - linters: [errcheck]
+        source: "<-errChan$"
+      # Vendored gokrb5-style ccache parser: intentionally ignores short-read
+      # errors from binary.Read (zero values on failure).
+      - linters: [errcheck]
+        path: "gssapi_ccache\\.go$"
+      # wintun helper's callers are behind GOOS=windows build tags, so the
+      # unused linter can't see them when linting on linux/darwin.
+      - linters: [unused]
+        path: "pkg/driver/wintun/"
