@@ -9,7 +9,7 @@ const (
 	ProxyTypeGlobal = ProxyType("global")
 )
 
-// DefaultPort is the sshvpn server loopback port (replaces tcp/udp port pair).
+// DefaultPort is the sship server loopback port (replaces tcp/udp port pair).
 const DefaultPort = 56788
 
 // DefaultMTU mirrors kubevpn's tun MTU default.
@@ -30,5 +30,5 @@ const (
 )
 
 // DefaultServerListenAddr returns the default loopback listen address of the
-// sshvpn server, reached via the sshd-authenticated forward connection.
+// sship server, reached via the sshd-authenticated forward connection.
 func DefaultServerListenAddr() string { return fmt.Sprintf("127.0.0.1:%d", DefaultPort) }

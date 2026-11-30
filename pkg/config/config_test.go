@@ -12,7 +12,7 @@ ssh:
   username: root
   keyfile: ~/.ssh/id_rsa
 mode: pac
-pac: /etc/sshvpn/proxy.pac
+pac: /etc/sship/proxy.pac
 stack: ipv4
 extra-cidr:
   - 192.168.0.0/24
@@ -32,7 +32,7 @@ func TestLoadClientConfig(t *testing.T) {
 	if cfg.SSH.Addr != "203.0.113.10:22" || cfg.SSH.User != "root" {
 		t.Errorf("ssh config: %+v", cfg.SSH)
 	}
-	if cfg.Mode != "pac" || cfg.PAC != "/etc/sshvpn/proxy.pac" {
+	if cfg.Mode != "pac" || cfg.PAC != "/etc/sship/proxy.pac" {
 		t.Errorf("mode/pac = %s/%s", cfg.Mode, cfg.PAC)
 	}
 	if cfg.Stack != "ipv4" {

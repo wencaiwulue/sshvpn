@@ -15,7 +15,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
-	"github.com/wencaiwulue/sshvpn/pkg/config"
+	"github.com/wencaiwulue/sship/pkg/config"
 )
 
 var _ stack.LinkEndpoint = (*tunEndpoint)(nil)

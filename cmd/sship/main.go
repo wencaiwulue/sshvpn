@@ -8,7 +8,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
-	"github.com/wencaiwulue/sshvpn/cmd/sshvpn/cmds"
+	"github.com/wencaiwulue/sship/cmd/sship/cmds"
 )
 
 func main() {
@@ -27,7 +27,7 @@ func main() {
 
 func NewTunnelCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "sshvpn",
+		Use:   "sship",
 		Short: "connect to remote network",
 		Long: `
       connect to remote network.

@@ -11,7 +11,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"golang.zx2c4.com/wireguard/tun"
 
-	"github.com/wencaiwulue/sshvpn/pkg/config"
+	"github.com/wencaiwulue/sship/pkg/config"
 )
 
 func createTun(cfg Config) (conn net.Conn, itf *net.Interface, err error) {

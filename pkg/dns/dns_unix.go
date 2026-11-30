@@ -12,7 +12,7 @@ import (
 	"github.com/miekg/dns"
 	log "github.com/sirupsen/logrus"
 
-	"github.com/wencaiwulue/sshvpn/pkg/util"
+	"github.com/wencaiwulue/sship/pkg/util"
 )
 
 // GetDnsServers networksetup -getdnsservers Wi-Fi

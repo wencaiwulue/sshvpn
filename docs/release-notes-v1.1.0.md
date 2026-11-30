@@ -17,7 +17,7 @@
 
 ## Internal
 - No more kubevpn/docker/k8s dependencies; all needed code extracted in-tree
-- Module path fixed: github.com/wencaiwulue/sshvpn
+- Module path fixed: github.com/wencaiwulue/sship
 - Unit + end-to-end test coverage, CI with lint and e2e
 
 ## Known limitations

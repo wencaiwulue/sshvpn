@@ -1,20 +1,20 @@
-# SSHVPN
+# SSHIP
 
-[![GitHub Workflow][1]](https://github.com/wencaiwulue/sshvpn/actions)
-[![Go Version][2]](https://github.com/wencaiwulue/sshvpn/blob/master/go.mod)
-[![Go Report][3]](https://goreportcard.com/report/github.com/wencaiwulue/sshvpn)
-[![GitHub License][4]](https://github.com/wencaiwulue/sshvpn/blob/main/LICENSE)
-[![Releases][5]](https://github.com/wencaiwulue/sshvpn/releases)
+[![GitHub Workflow][1]](https://github.com/wencaiwulue/sship/actions)
+[![Go Version][2]](https://github.com/wencaiwulue/sship/blob/master/go.mod)
+[![Go Report][3]](https://goreportcard.com/report/github.com/wencaiwulue/sship)
+[![GitHub License][4]](https://github.com/wencaiwulue/sship/blob/main/LICENSE)
+[![Releases][5]](https://github.com/wencaiwulue/sship/releases)
 
-[1]: https://img.shields.io/github/actions/workflow/status/wencaiwulue/sshvpn/release.yml?logo=github
+[1]: https://img.shields.io/github/actions/workflow/status/wencaiwulue/sship/release.yml?logo=github
 
-[2]: https://img.shields.io/github/go-mod/go-version/wencaiwulue/sshvpn?logo=go
+[2]: https://img.shields.io/github/go-mod/go-version/wencaiwulue/sship?logo=go
 
-[3]: https://goreportcard.com/badge/github.com/wencaiwulue/sshvpn?style=flat
+[3]: https://goreportcard.com/badge/github.com/wencaiwulue/sship?style=flat
 
-[4]: https://img.shields.io/github/license/wencaiwulue/sshvpn
+[4]: https://img.shields.io/github/license/wencaiwulue/sship
 
-[5]: https://img.shields.io/github/v/release/wencaiwulue/sshvpn?logo=smartthings
+[5]: https://img.shields.io/github/v/release/wencaiwulue/sship?logo=smartthings
 
 [中文](README_ZH.md) | [English](README.md)
 
@@ -37,27 +37,27 @@ A safety virtual personal network over SSH and Gvisor
 
 SSH 登录到 ssh server 上
 
-#### 下载 sshvpn 二进制
+#### 下载 sship 二进制
 
 从最新
-[发布页](https://github.com/wencaiwulue/sshvpn/releases/latest)
+[发布页](https://github.com/wencaiwulue/sship/releases/latest)
 下载对应平台的压缩包，例如 linux/amd64：
 
 ```shell
 VERSION=<最新 release tag>
-curl -Lo sshvpn.zip https://github.com/wencaiwulue/sshvpn/releases/download/${VERSION}/sshvpn_${VERSION}_linux_amd64.zip && unzip -d sshvpn sshvpn.zip && mv ./sshvpn/bin/sshvpn /usr/local/bin
+curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${VERSION}/sship_${VERSION}_linux_amd64.zip && unzip -d sship sship.zip && mv ./sship/bin/sship /usr/local/bin
 ```
 
 #### 运行 server
 
 ```shell
-nohup sshvpn server &
+nohup sship server &
 ```
 
 或者使用配置文件（推荐，见[配置文件](./README_ZH.md#配置文件)）：
 
 ```shell
-nohup sshvpn server --config /etc/sshvpn/server.yaml &
+nohup sship server --config /etc/sship/server.yaml &
 ```
 
 server 只监听环回地址（默认 `127.0.0.1:56788`），经由 sshd 的
@@ -66,11 +66,11 @@ server 只监听环回地址（默认 `127.0.0.1:56788`），经由 sshd 的
 ### 安装 client（在本地电脑上）
 
 从 Github 下载
-[下载](https://github.com/wencaiwulue/sshvpn/releases/latest)
+[下载](https://github.com/wencaiwulue/sship/releases/latest)
 
 ```shell
-➜  sshvpn version
-SSHVPN: CLI
+➜  sship version
+SSHIP: CLI
     Version: v1.1.0
     Branch: HEAD
     Git commit: 459082458113b828a5d73c718be42631699b44b2
@@ -94,7 +94,7 @@ ssh:
   keyfile: ~/.ssh/id_rsa    # password / gssapi-* 亦可
 
 mode: global                # global | pac
-pac: /etc/sshvpn/proxy.pac  # 本地路径或 https URL，mode=pac 时必填
+pac: /etc/sship/proxy.pac  # 本地路径或 https URL，mode=pac 时必填
 stack: dual                 # ipv4 | ipv6 | dual
 extra-cidr:
   - 192.168.0.0/24
@@ -132,8 +132,8 @@ v1.1.0 起隧道协议也发生变化（yamux + 协议字节 + 显式 UDP 分帧
 ### 连接到远程 SSH server 的网络
 
 ```shell
-➜  ~ sshvpn client --ssh-addr xxx.xxx.xxx.xxx:22 --ssh-username root --ssh-password xxx
-DEBU[0000] [sudo --preserve-env sshvpn client --ssh-addr xxx.xxx.xxx.xxx:22 --ssh-username root --ssh-password xxx]
+➜  ~ sship client --ssh-addr xxx.xxx.xxx.xxx:22 --ssh-username root --ssh-password xxx
+DEBU[0000] [sudo --preserve-env sship client --ssh-addr xxx.xxx.xxx.xxx:22 --ssh-username root --ssh-password xxx]
 DEBU[0001] [tun] ifconfig utun9 inet 223.253.0.1/32 223.253.0.1 mtu 1500 up
 DEBU[0001] [tun] ifconfig utun9 inet6 ::1 prefixlen 128 alias
 DEBU[0001] [tun] route add -net xxx.xxx.xxx.xxx/32 -interface utun9
@@ -155,7 +155,7 @@ INFO[0001] you can use VPN now~
 同样可以使用配置文件：
 
 ```shell
-➜  ~ sshvpn client --config /etc/sshvpn/client.yaml
+➜  ~ sship client --config /etc/sship/client.yaml
 ```
 
 ### PAC 分流
@@ -164,7 +164,7 @@ INFO[0001] you can use VPN now~
 （本机直连）还是 PROXY（走隧道）：
 
 ```shell
-➜  ~ sshvpn client --config /etc/sshvpn/client.yaml --mode pac --pac /etc/sshvpn/proxy.pac
+➜  ~ sship client --config /etc/sship/client.yaml --mode pac --pac /etc/sship/proxy.pac
 ```
 
 `--pac` 接受本地文件路径或 http(s) URL。示例见
@@ -191,31 +191,31 @@ INFO[0001] you can use VPN now~
 
 ## 以 systemd 服务运行
 
-服务模板位于 [deploy/](/deploy)：`sshvpn-server.service`（完全无特权，
-`DynamicUser=yes`）与 `sshvpn-client.service`（TUN 设备需要
+服务模板位于 [deploy/](/deploy)：`sship-server.service`（完全无特权，
+`DynamicUser=yes`）与 `sship-client.service`（TUN 设备需要
 `CAP_NET_ADMIN`，其余做了加固）。
 
 ```shell
 # 在 server 上
-sudo cp deploy/sshvpn-server.service /etc/systemd/system/
+sudo cp deploy/sship-server.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now sshvpn-server
+sudo systemctl enable --now sship-server
 
 # 在 client 上
-sudo cp deploy/sshvpn-client.service /etc/systemd/system/
+sudo cp deploy/sship-client.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now sshvpn-client
+sudo systemctl enable --now sship-client
 ```
 
-模板假定二进制位于 `/usr/local/bin/sshvpn`，配置位于
-`/etc/sshvpn/*.yaml`（从 [examples/](/examples) 复制）。两个 unit 均为
+模板假定二进制位于 `/usr/local/bin/sship`，配置位于
+`/etc/sship/*.yaml`（从 [examples/](/examples) 复制）。两个 unit 均为
 `Restart=on-failure`，client 在非零码退出前会清理 TUN/路由/DNS，重启是安全的。
 
 Linux 上 client 会改写 `/etc/resolv.conf`，把 DNS 指向隧道 —— 这是有意为之。
 改写采用原子方式（在 `/etc` 下写临时文件再 rename），因此 client unit 放行的
 是整个 `/etc` 目录（`ReadWritePaths=/etc`），而不是单个文件；在
 `ProtectSystem=strict` + `ProtectHome` 加固下其余路径仍然只读。server 配置由
-`DynamicUser` 读取，因此 `/etc/sshvpn/server.yaml` 需保持 root 所有、其他用户
+`DynamicUser` 读取，因此 `/etc/sship/server.yaml` 需保持 root 所有、其他用户
 可读（`0644`）。
 
 ## 安全性
@@ -225,7 +225,7 @@ Linux 上 client 会改写 `/etc/resolv.conf`，把 DNS 指向隧道 —— 这�
 GSSAPI）仍然完整有效，但能够拦截链路的中间人攻击者可以冒充 SSH server
 （MITM），透明地截获或篡改全部 VPN 流量 —— 这比 `ssh` 命令行的默认保证要弱。
 在 v1.2 引入基于 `known_hosts` 的主机密钥校验之前，请仅在可信网络中使用
-sshvpn，或在 sshd 层面收窄暴露面（SSH 主机证书、来源白名单、或专用的
+sship，或在 sshd 层面收窄暴露面（SSH 主机证书、来源白名单、或专用的
 仅端口转发的跳板机）。
 
 ## 开发与测试
@@ -239,8 +239,8 @@ B 档冒烟测试（`make smoke-test`）会运行真实 client，创建 TUN 设�
 流量送进隧道。需要 `sudo` 和一台真实的 SSH server：
 
 ```shell
-SSHVPN_SSH_ADDR=user@host:22 SSHVPN_SSH_PASSWORD=xxx make smoke-test
-# 或者：SSHVPN_SSH_ADDR=user@host:22 SSHVPN_SSH_KEYFILE=~/.ssh/id_rsa make smoke-test
+SSHIP_SSH_ADDR=user@host:22 SSHIP_SSH_PASSWORD=xxx make smoke-test
+# 或者：SSHIP_SSH_ADDR=user@host:22 SSHIP_SSH_KEYFILE=~/.ssh/id_rsa make smoke-test
 ```
 
 注意：该测试断言隧道建立后公网出口 IP 发生变化。当测试机与 SSH server
@@ -258,6 +258,6 @@ TUN/路由/resolv.conf 代码路径可以在 CI 中验证，无需物理 Linux �
 
 ## Roadmap
 
-- Android 支持（[issue #15](https://github.com/wencaiwulue/sshvpn/issues/15)）——
+- Android 支持（[issue #15](https://github.com/wencaiwulue/sship/issues/15)）——
   传输层已与 TUN 处理解耦，移植难度下降，但尚未排期。
 - yamux 之上的传输层进一步优化：流池化、流优先级。

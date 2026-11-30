@@ -24,7 +24,7 @@ func createTun(cfg Config) (conn net.Conn, itf *net.Interface, err error) {
 		return
 	}
 
-	interfaceName := "sshvpn"
+	interfaceName := "sship"
 	if len(cfg.Name) != 0 {
 		interfaceName = cfg.Name
 	}

@@ -1,10 +1,10 @@
 [Unit]
-Description=SSHVPN Server
+Description=SSHIP Server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/sshvpn server --config /etc/sshvpn/server.yaml
+ExecStart=/usr/local/bin/sship server --config /etc/sship/server.yaml
 Restart=on-failure
 DynamicUser=yes
 

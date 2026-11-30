@@ -1,20 +1,20 @@
-# SSHVPN
+# SSHIP
 
-[![GitHub Workflow][1]](https://github.com/wencaiwulue/sshvpn/actions)
-[![Go Version][2]](https://github.com/wencaiwulue/sshvpn/blob/master/go.mod)
-[![Go Report][3]](https://goreportcard.com/report/github.com/wencaiwulue/sshvpn)
-[![GitHub License][4]](https://github.com/wencaiwulue/sshvpn/blob/main/LICENSE)
-[![Releases][5]](https://github.com/wencaiwulue/sshvpn/releases)
+[![GitHub Workflow][1]](https://github.com/wencaiwulue/sship/actions)
+[![Go Version][2]](https://github.com/wencaiwulue/sship/blob/master/go.mod)
+[![Go Report][3]](https://goreportcard.com/report/github.com/wencaiwulue/sship)
+[![GitHub License][4]](https://github.com/wencaiwulue/sship/blob/main/LICENSE)
+[![Releases][5]](https://github.com/wencaiwulue/sship/releases)
 
-[1]: https://img.shields.io/github/actions/workflow/status/wencaiwulue/sshvpn/release.yml?logo=github
+[1]: https://img.shields.io/github/actions/workflow/status/wencaiwulue/sship/release.yml?logo=github
 
-[2]: https://img.shields.io/github/go-mod/go-version/wencaiwulue/sshvpn?logo=go
+[2]: https://img.shields.io/github/go-mod/go-version/wencaiwulue/sship?logo=go
 
-[3]: https://goreportcard.com/badge/github.com/wencaiwulue/sshvpn?style=flat
+[3]: https://goreportcard.com/badge/github.com/wencaiwulue/sship?style=flat
 
-[4]: https://img.shields.io/github/license/wencaiwulue/sshvpn
+[4]: https://img.shields.io/github/license/wencaiwulue/sship
 
-[5]: https://img.shields.io/github/v/release/wencaiwulue/sshvpn?logo=smartthings
+[5]: https://img.shields.io/github/v/release/wencaiwulue/sship?logo=smartthings
 
 [中文](README_ZH.md) | [English](README.md)
 
@@ -37,27 +37,27 @@ A safety virtual personal network over SSH and Gvisor
 
 SSH login to your ssh server
 
-#### Download sshvpn binary
+#### Download sship binary
 
 Grab the latest release from
-[releases](https://github.com/wencaiwulue/sshvpn/releases/latest) and download
+[releases](https://github.com/wencaiwulue/sship/releases/latest) and download
 the archive for the server platform, for example for linux/amd64:
 
 ```shell
 VERSION=<latest release tag>
-curl -Lo sshvpn.zip https://github.com/wencaiwulue/sshvpn/releases/download/${VERSION}/sshvpn_${VERSION}_linux_amd64.zip && unzip -d sshvpn sshvpn.zip && mv ./sshvpn/bin/sshvpn /usr/local/bin
+curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${VERSION}/sship_${VERSION}_linux_amd64.zip && unzip -d sship sship.zip && mv ./sship/bin/sship /usr/local/bin
 ```
 
 #### Run server
 
 ```shell
-nohup sshvpn server &
+nohup sship server &
 ```
 
 Or with a config file (recommended, see [Configuration](./README.md#configuration)):
 
 ```shell
-nohup sshvpn server --config /etc/sshvpn/server.yaml &
+nohup sship server --config /etc/sship/server.yaml &
 ```
 
 The server only listens on the loopback interface (`127.0.0.1:56788` by
@@ -67,11 +67,11 @@ security boundary is your SSH authentication — no extra port is exposed.
 ### Install client(On local computer)
 
 Download from GitHub release
-[release](https://github.com/wencaiwulue/sshvpn/releases/latest)
+[release](https://github.com/wencaiwulue/sship/releases/latest)
 
 ```shell
-➜  sshvpn version
-SSHVPN: CLI
+➜  sship version
+SSHIP: CLI
     Version: v1.1.0
     Branch: HEAD
     Git commit: 459082458113b828a5d73c718be42631699b44b2
@@ -95,7 +95,7 @@ ssh:
   keyfile: ~/.ssh/id_rsa    # password / gssapi-* 亦可
 
 mode: global                # global | pac
-pac: /etc/sshvpn/proxy.pac  # 本地路径或 https URL，mode=pac 时必填
+pac: /etc/sship/proxy.pac  # 本地路径或 https URL，mode=pac 时必填
 stack: dual                 # ipv4 | ipv6 | dual
 extra-cidr:
   - 192.168.0.0/24
@@ -136,8 +136,8 @@ with an old server, but not with a new one.
 ### Connect to remote ssh server network
 
 ```shell
-➜  ~ sshvpn client --ssh-addr xxx.xxx.xxx.xxx:22 --ssh-username root --ssh-password xxx
-DEBU[0000] [sudo --preserve-env sshvpn client --ssh-addr xxx.xxx.xxx.xxx:22 --ssh-username root --ssh-password xxx]
+➜  ~ sship client --ssh-addr xxx.xxx.xxx.xxx:22 --ssh-username root --ssh-password xxx
+DEBU[0000] [sudo --preserve-env sship client --ssh-addr xxx.xxx.xxx.xxx:22 --ssh-username root --ssh-password xxx]
 DEBU[0001] [tun] ifconfig utun9 inet 223.253.0.1/32 223.253.0.1 mtu 1500 up
 DEBU[0001] [tun] ifconfig utun9 inet6 ::1 prefixlen 128 alias
 DEBU[0001] [tun] route add -net xxx.xxx.xxx.xxx/32 -interface utun9
@@ -159,7 +159,7 @@ Leave this terminal alone
 The same connection works with a config file:
 
 ```shell
-➜  ~ sshvpn client --config /etc/sshvpn/client.yaml
+➜  ~ sship client --config /etc/sship/client.yaml
 ```
 
 ### PAC split routing
@@ -168,7 +168,7 @@ Instead of sending everything through the VPN, a PAC file decides per
 destination whether to go DIRECT (local) or PROXY (through the tunnel):
 
 ```shell
-➜  ~ sshvpn client --config /etc/sshvpn/client.yaml --mode pac --pac /etc/sshvpn/proxy.pac
+➜  ~ sship client --config /etc/sship/client.yaml --mode pac --pac /etc/sship/proxy.pac
 ```
 
 `--pac` accepts a local file path or an http(s) URL. See
@@ -197,24 +197,24 @@ a warning.
 
 ## Run as a systemd service
 
-Unit templates live in [deploy/](/deploy): `sshvpn-server.service` (unprivileged,
-`DynamicUser=yes`) and `sshvpn-client.service` (needs `CAP_NET_ADMIN` for the
+Unit templates live in [deploy/](/deploy): `sship-server.service` (unprivileged,
+`DynamicUser=yes`) and `sship-client.service` (needs `CAP_NET_ADMIN` for the
 TUN device, hardened otherwise).
 
 ```shell
 # on the server
-sudo cp deploy/sshvpn-server.service /etc/systemd/system/
+sudo cp deploy/sship-server.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now sshvpn-server
+sudo systemctl enable --now sship-server
 
 # on the client
-sudo cp deploy/sshvpn-client.service /etc/systemd/system/
+sudo cp deploy/sship-client.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now sshvpn-client
+sudo systemctl enable --now sship-client
 ```
 
-The templates expect the binary at `/usr/local/bin/sshvpn` and the config at
-`/etc/sshvpn/*.yaml` (copy from [examples/](/examples)). Both units use
+The templates expect the binary at `/usr/local/bin/sship` and the config at
+`/etc/sship/*.yaml` (copy from [examples/](/examples)). Both units use
 `Restart=on-failure`, and the client cleans up TUN/routes/DNS before exiting
 non-zero, so restarts are safe.
 
@@ -223,7 +223,7 @@ tunnel — this is by design. The rewrite is atomic (temp file in `/etc` +
 rename), so the client unit grants write access to the whole `/etc` directory
 (`ReadWritePaths=/etc`) rather than the single file; everything else stays
 read-only under `ProtectSystem=strict` + `ProtectHome`. The server config is
-read by a `DynamicUser`, so keep `/etc/sshvpn/server.yaml` root-owned and world
+read by a `DynamicUser`, so keep `/etc/sship/server.yaml` root-owned and world
 readable (`0644`).
 
 ## Security
@@ -234,7 +234,7 @@ User authentication is still fully enforced (password / key / GSSAPI), but an
 on-path attacker who can intercept the connection can impersonate the SSH
 server (MITM) and transparently capture or modify all VPN traffic — strictly
 weaker than what the `ssh` CLI gives you. Until host-key pinning against
-`known_hosts` lands (planned for v1.2), run sshvpn only over trusted networks,
+`known_hosts` lands (planned for v1.2), run sship only over trusted networks,
 or restrict exposure at the sshd layer (SSH host certificates, allow-listing,
 or a dedicated port-forwarding jump host).
 
@@ -250,8 +250,8 @@ and routes real traffic through the tunnel. It needs `sudo` and a real SSH
 server:
 
 ```shell
-SSHVPN_SSH_ADDR=user@host:22 SSHVPN_SSH_PASSWORD=xxx make smoke-test
-# or: SSHVPN_SSH_ADDR=user@host:22 SSHVPN_SSH_KEYFILE=~/.ssh/id_rsa make smoke-test
+SSHIP_SSH_ADDR=user@host:22 SSHIP_SSH_PASSWORD=xxx make smoke-test
+# or: SSHIP_SSH_ADDR=user@host:22 SSHIP_SSH_KEYFILE=~/.ssh/id_rsa make smoke-test
 ```
 
 Caveat: the test asserts that the public egress IP changes once the tunnel is
@@ -271,7 +271,7 @@ Architecture can be found [here](/docs/en/Architecture.md).
 
 ## Roadmap
 
-- Android support ([issue #15](https://github.com/wencaiwulue/sshvpn/issues/15)) —
+- Android support ([issue #15](https://github.com/wencaiwulue/sship/issues/15)) —
   the transport layer is now decoupled from TUN handling, which lowers the
   porting effort, but it is not scheduled yet.
 - Transport optimizations on top of yamux: stream pooling and stream

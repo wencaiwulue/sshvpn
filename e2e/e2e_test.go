@@ -12,8 +12,8 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/hashicorp/yamux"
-	"github.com/wencaiwulue/sshvpn/pkg/netstack"
-	sshvpnssh "github.com/wencaiwulue/sshvpn/pkg/ssh"
+	"github.com/wencaiwulue/sship/pkg/netstack"
+	sshipssh "github.com/wencaiwulue/sship/pkg/ssh"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
@@ -48,7 +48,7 @@ func dialSshd(t *testing.T) *gossh.Client {
 	}
 }
 
-// dialTunnel waits for the sshvpn server behind sshd and returns a yamux
+// dialTunnel waits for the sship server behind sshd and returns a yamux
 // client session multiplexed over a direct-tcpip channel.
 func dialTunnel(t *testing.T, client *gossh.Client) *yamux.Session {
 	t.Helper()
@@ -64,7 +64,7 @@ func dialTunnel(t *testing.T, client *gossh.Client) *yamux.Session {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Fatal("could not reach sshvpn server through sshd")
+	t.Fatal("could not reach sship server through sshd")
 	return nil
 }
 
@@ -168,12 +168,12 @@ func TestTunnelUDPFlowThroughRealSshd(t *testing.T) {
 // the lookup inside the sshd container. Tries getent (musl) first, then
 // busybox nslookup.
 func resolveService(t *testing.T, client *gossh.Client, name string) net.IP {
-	if out, _, err := sshvpnssh.RemoteRun(client, "getent hosts "+name+" | awk '{print $1}'", nil); err == nil {
+	if out, _, err := sshipssh.RemoteRun(client, "getent hosts "+name+" | awk '{print $1}'", nil); err == nil {
 		if ip := net.ParseIP(strings.TrimSpace(string(out))); ip != nil {
 			return ip
 		}
 	}
-	out, _, err := sshvpnssh.RemoteRun(client, "nslookup "+name, nil)
+	out, _, err := sshipssh.RemoteRun(client, "nslookup "+name, nil)
 	if err != nil {
 		t.Fatalf("resolve %s: %v", name, err)
 	}
