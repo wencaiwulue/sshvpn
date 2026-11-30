@@ -91,14 +91,14 @@ you did not pass explicitly do not override the file).
 ssh:
   addr: 203.0.113.10:22
   username: root
-  keyfile: ~/.ssh/id_rsa    # password / gssapi-* also work
+  keyfile: ~/.ssh/id_rsa    # password / gssapi-* 亦可
 
 mode: global                # global | pac
-pac: /etc/sshvpn/proxy.pac  # local path or https URL, required when mode=pac
+pac: /etc/sshvpn/proxy.pac  # 本地路径或 https URL，mode=pac 时必填
 stack: dual                 # ipv4 | ipv6 | dual
 extra-cidr:
   - 192.168.0.0/24
-port: 56788                 # server loopback port, must match the server
+port: 56788                 # server 环回监听端口，与 server 约定
 log-level: info
 ```
 
@@ -111,10 +111,15 @@ log-level: info
 
 Notes:
 
-- Credentials are stored in plain text in the file — set its mode to `600`,
-  and prefer `keyfile` or an ssh `config-alias` over passwords.
-- All config keys can equally be passed as CLI flags
+- The **client** config contains SSH credentials in plain text — set its mode
+  to `600`, and prefer `keyfile` or an ssh `config-alias` over passwords.
+  The **server** config contains no secrets — keep it root-owned and world
+  readable (`0644`); the systemd unit runs the server under a `DynamicUser`,
+  which cannot read a `0600` file.
+- Most config keys can equally be passed as CLI flags
   (`--ssh-addr`, `--mode`, `--pac`, `--stack`, `--extra-cidr`, `--port`, ...).
+  Exceptions: `log-level` and `ssh.jump` are config-file only — there are no
+  `--log-level` or `--ssh-jump` flags.
 
 ### A single port flag
 
@@ -211,6 +216,12 @@ The templates expect the binary at `/usr/local/bin/sshvpn` and the config at
 `/etc/sshvpn/*.yaml` (copy from [examples/](/examples)). Both units use
 `Restart=on-failure`, and the client cleans up TUN/routes/DNS before exiting
 non-zero, so restarts are safe.
+
+On Linux the client rewrites `/etc/resolv.conf` to point DNS through the
+tunnel — this is by design, and the client unit's `ReadWritePaths=/etc/resolv.conf`
+carves out exactly that file from the otherwise read-only `ProtectSystem=strict`
+hardening. The server config is read by a `DynamicUser`, so keep
+`/etc/sshvpn/server.yaml` root-owned and world readable (`0644`).
 
 ## Development and testing
 

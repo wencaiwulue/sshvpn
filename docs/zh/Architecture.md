@@ -45,7 +45,7 @@ SSH 连上后，客户端 ssh.Client.Dial("tcp", "127.0.0.1:56788")
   → 开 yamux stream（发帧，零网络往返）
   → 首字节协议标识（0x01=TCP / 0x02=UDP）+ 代理信息（目标 host:port）
   → 双向 pipe
-  → 服务端 accept stream → 按协议字节分发 → ParseProxyInfo → 直拨目标
+  → 服务端 accept stream → 按协议字节分发 → ReadProxyInfo → 直拨目标
 
 UDP：
   独立 yamux stream（协议字节 0x02），报文带 2 字节长度前缀（显式分帧）

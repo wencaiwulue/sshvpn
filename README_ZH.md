@@ -110,10 +110,14 @@ log-level: info
 
 注意：
 
-- 凭据在文件中为明文 —— 请将文件权限设为 `600`，并优先使用
-  `keyfile` 或 ssh 的 `config-alias` 而非密码。
-- 所有配置键同样可以以命令行参数传入
+- **客户端**配置文件中凭据为明文 —— 请将其权限设为 `600`，并优先使用
+  `keyfile` 或 ssh 的 `config-alias` 而非密码。**服务端**配置不含任何机密 ——
+  保持 root 所有、其他用户可读（`0644`）即可；systemd unit 以 `DynamicUser`
+  运行 server，读不了 `0600` 的文件。
+- 绝大多数配置键同样可以以命令行参数传入
   （`--ssh-addr`、`--mode`、`--pac`、`--stack`、`--extra-cidr`、`--port` 等）。
+  例外：`log-level` 与 `ssh.jump` 仅支持配置文件 —— 没有
+  `--log-level` / `--ssh-jump` 这样的 flag。
 
 ### 单一端口参数
 
@@ -205,6 +209,11 @@ sudo systemctl enable --now sshvpn-client
 模板假定二进制位于 `/usr/local/bin/sshvpn`，配置位于
 `/etc/sshvpn/*.yaml`（从 [examples/](/examples) 复制）。两个 unit 均为
 `Restart=on-failure`，client 在非零码退出前会清理 TUN/路由/DNS，重启是安全的。
+
+Linux 上 client 会改写 `/etc/resolv.conf`，把 DNS 指向隧道 —— 这是有意为之；
+client unit 用 `ReadWritePaths=/etc/resolv.conf` 在整体只读的
+`ProtectSystem=strict` 加固中单独放行该文件。server 配置由 `DynamicUser`
+读取，因此 `/etc/sshvpn/server.yaml` 需保持 root 所有、其他用户可读（`0644`）。
 
 ## 开发与测试
 

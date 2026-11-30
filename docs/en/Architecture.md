@@ -50,7 +50,7 @@ Every new TCP flow:
     + proxy info (target host:port)
   → bidirectional pipe
   → the server accepts the stream → dispatches on the protocol byte
-    → ParseProxyInfo → dials the target directly
+    → ReadProxyInfo → dials the target directly
 
 UDP:
   its own yamux stream (protocol byte 0x02), datagrams carry a 2-byte length
