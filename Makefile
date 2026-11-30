@@ -82,6 +82,10 @@ DOCKER_GOARCH := $(shell docker version --format '{{.Server.Arch}}' 2>/dev/null)
 
 .PHONY: test-e2e
 test-e2e:
+	@if [ -z "$(DOCKER_GOARCH)" ]; then \
+		echo "error: docker daemon not reachable; needed for test-e2e (could not detect engine arch via 'docker version')" >&2; \
+		exit 1; \
+	fi
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) go build -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
 	cd e2e && docker compose up -d --build
 	go test -tags e2e -v ./e2e/ -count=1; rc=$$?; cd e2e && docker compose down -v; exit $$rc

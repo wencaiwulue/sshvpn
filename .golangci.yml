@@ -13,8 +13,10 @@ linters:
       # Test cleanup: closing test resources without checking is idiomatic.
       - linters: [errcheck]
         path: "_test\\.go$"
-      # Error-channel drains: the receive acts as a completion barrier; the
-      # first error is already propagated by the copying goroutine.
+      # Error-channel drains (pipe() in pkg/netstack/handler.go): the
+      # receive only acts as a completion barrier; both errors are
+      # deliberately discarded — nothing is propagated, and both peers are
+      # closed unconditionally right after.
       - linters: [errcheck]
         source: "<-errChan$"
       # Vendored gokrb5-style ccache parser: intentionally ignores short-read
