@@ -8,7 +8,7 @@ import (
 	"github.com/libp2p/go-netroute"
 	log "github.com/sirupsen/logrus"
 
-	"github.com/wencaiwulue/sshvpn/pkg/tun"
+	"github.com/wencaiwulue/sship/pkg/tun"
 )
 
 // newDNSAnswerRouter returns a callback that adds /32 routes for IPs seen in

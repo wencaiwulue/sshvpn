@@ -1,10 +1,10 @@
-# Tier-B Linux TUN smoke stack: the REAL sshvpn client runs in a privileged
+# Tier-B Linux TUN smoke stack: the REAL sship client runs in a privileged
 # container (kernel TUN device via /dev/net/tun), connects to sshd, and routes
 # traffic to httpbin, which lives on a docker network the client is NOT
 # attached to (docker isolates different bridge networks). The only path from
 # client to httpbin is through the tunnel, so an HTTP 200 proves the TUN path
 # carried the traffic. Driven by e2e/smoke-linux.sh (`make smoke-linux`).
-name: sshvpn-smoke
+name: sship-smoke
 
 services:
   sshd:
@@ -13,11 +13,11 @@ services:
       - tunnelnet
       - targetnet
     volumes:
-      - ../bin/sshvpn:/usr/local/bin/sshvpn:ro
-      - ./server-config.yaml:/etc/sshvpn/server.yaml:ro
+      - ../bin/sship:/usr/local/bin/sship:ro
+      - ./server-config.yaml:/etc/sship/server.yaml:ro
     command: >
       sh -c "/usr/sbin/sshd -D -e &
-             exec sshvpn server --config /etc/sshvpn/server.yaml"
+             exec sship server --config /etc/sship/server.yaml"
 
   httpbin:
     image: mccutchen/go-httpbin:latest
@@ -36,7 +36,7 @@ services:
     devices:
       - /dev/net/tun:/dev/net/tun
     volumes:
-      - ../bin/sshvpn:/usr/local/bin/sshvpn:ro
+      - ../bin/sship:/usr/local/bin/sship:ro
     networks:
       - tunnelnet
 

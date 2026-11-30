@@ -1,6 +1,6 @@
-# SSHVPN Architecture
+# SSHIP Architecture
 
-SSHVPN is a VPN built on an SSH tunnel plus the gVisor user-space network stack.
+SSHIP is a VPN built on an SSH tunnel plus the gVisor user-space network stack.
 The client terminates TCP/UDP in user space, the server is the egress; the
 transport between them is a single multiplexed channel riding the SSH
 connection.
@@ -8,8 +8,8 @@ connection.
 ## Package layout
 
 ```
-sshvpn/
-├── cmd/sshvpn/              # CLI entrypoint
+sship/
+├── cmd/sship/              # CLI entrypoint
 │   ├── main.go
 │   └── cmds/                # client/server/version commands: flag binding only
 ├── pkg/
@@ -30,7 +30,7 @@ sshvpn/
 
 ### Global mode (base path)
 
-The client opens one data channel to the sshvpn server process via sshd:
+The client opens one data channel to the sship server process via sshd:
 
 ```
 After the SSH connection is established, the client does

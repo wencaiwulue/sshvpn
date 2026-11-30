@@ -4,7 +4,7 @@ ssh:
   keyfile: ~/.ssh/id_rsa    # password / gssapi-* 亦可
 
 mode: global                # global | pac
-pac: /etc/sshvpn/proxy.pac  # 本地路径或 https URL，mode=pac 时必填
+pac: /etc/sship/proxy.pac  # 本地路径或 https URL，mode=pac 时必填
 stack: dual                 # ipv4 | ipv6 | dual
 extra-cidr:
   - 192.168.0.0/24

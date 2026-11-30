@@ -9,7 +9,7 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
 
-	"github.com/wencaiwulue/sshvpn/pkg/config"
+	"github.com/wencaiwulue/sship/pkg/config"
 )
 
 // Config is the config for TUN device.

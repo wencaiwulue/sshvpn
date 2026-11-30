@@ -12,13 +12,13 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
-	"github.com/wencaiwulue/sshvpn/pkg/config"
-	pkgdns "github.com/wencaiwulue/sshvpn/pkg/dns"
-	"github.com/wencaiwulue/sshvpn/pkg/mode"
-	"github.com/wencaiwulue/sshvpn/pkg/netstack"
-	"github.com/wencaiwulue/sshvpn/pkg/ssh"
-	"github.com/wencaiwulue/sshvpn/pkg/tun"
-	"github.com/wencaiwulue/sshvpn/pkg/util"
+	"github.com/wencaiwulue/sship/pkg/config"
+	pkgdns "github.com/wencaiwulue/sship/pkg/dns"
+	"github.com/wencaiwulue/sship/pkg/mode"
+	"github.com/wencaiwulue/sship/pkg/netstack"
+	"github.com/wencaiwulue/sship/pkg/ssh"
+	"github.com/wencaiwulue/sship/pkg/tun"
+	"github.com/wencaiwulue/sship/pkg/util"
 )
 
 // Connect brings up the VPN: SSH dial -> tunnel -> TUN -> gVisor stack.
@@ -105,7 +105,7 @@ func Connect(ctx context.Context, cfg *config.ClientConfig) error {
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, netstack.UDPForwarder(s, router, dialer, onAnswer))
 	go s.Wait()
 
-	log.Infof("sshvpn is up, press ctrl-c to stop")
+	log.Infof("sship is up, press ctrl-c to stop")
 
 	// 8. block until ctx done or tunnel death
 	select {

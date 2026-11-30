@@ -8,8 +8,8 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	"github.com/wencaiwulue/sshvpn/pkg/driver/openvpn"
-	"github.com/wencaiwulue/sshvpn/pkg/driver/wintun"
+	"github.com/wencaiwulue/sship/pkg/driver/openvpn"
+	"github.com/wencaiwulue/sship/pkg/driver/wintun"
 )
 
 func InstallTunTapDriver() {

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
-	"github.com/wencaiwulue/sshvpn/pkg/netstack"
+	"github.com/wencaiwulue/sship/pkg/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )

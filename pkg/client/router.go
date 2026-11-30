@@ -5,8 +5,8 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	"github.com/wencaiwulue/sshvpn/pkg/mode"
-	"github.com/wencaiwulue/sshvpn/pkg/netstack"
+	"github.com/wencaiwulue/sship/pkg/mode"
+	"github.com/wencaiwulue/sship/pkg/netstack"
 )
 
 // Both types below implement netstack.Router (defined in
