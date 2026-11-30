@@ -34,7 +34,10 @@ func SetDnsServers(ctx context.Context, config dns.ClientConfig, device *net.Int
 		return err
 	}
 	return WriteResolvConf(&ResolvConf{
-		Servers: config.Servers,
+		// Drop loopback nameservers (127.0.0.0/8, ::1) before writing: they
+		// are local stub resolvers (e.g. systemd-resolved's 127.0.0.53) that
+		// would be self-referential in the written file.
+		Servers: FilterLoopbackServers(config.Servers),
 		Search:  resolvConf.Search,
 		Options: resolvConf.Options,
 	})

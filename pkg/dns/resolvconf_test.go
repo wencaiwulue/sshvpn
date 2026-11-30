@@ -59,3 +59,20 @@ func TestParseResolvConfRejectsBadServer(t *testing.T) {
 		t.Error("expected error for invalid nameserver")
 	}
 }
+
+func TestFilterLoopbackServers(t *testing.T) {
+	servers := []string{"127.0.0.53", "10.96.0.10", "127.0.0.1", "::1", "2001:4860:4860::8888"}
+	got := FilterLoopbackServers(servers)
+	want := "10.96.0.10,2001:4860:4860::8888"
+	if strings.Join(got, ",") != want {
+		t.Errorf("FilterLoopbackServers(%v) = %v, want [%s]", servers, got, want)
+	}
+	if got := FilterLoopbackServers(nil); len(got) != 0 {
+		t.Errorf("FilterLoopbackServers(nil) = %v, want empty", got)
+	}
+	// Non-IP entries pass through untouched (SetDnsServers never produces
+	// them, but the filter must not silently drop what it cannot parse).
+	if got := FilterLoopbackServers([]string{"not-an-ip"}); len(got) != 1 || got[0] != "not-an-ip" {
+		t.Errorf("FilterLoopbackServers(unparseable) = %v, want passthrough", got)
+	}
+}

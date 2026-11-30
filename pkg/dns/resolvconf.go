@@ -61,6 +61,21 @@ func (r *ResolvConf) String() string {
 
 func ReadResolvConf() ([]byte, error) { return os.ReadFile(resolvConfPath) }
 
+// FilterLoopbackServers drops loopback nameservers (127.0.0.0/8 and ::1).
+// Loopback entries in a resolv.conf are local stub resolvers (systemd-resolved's
+// 127.0.0.53 and friends) that are not usable once the list is written back
+// as-is; the old docker resolvconf code filtered them the same way.
+func FilterLoopbackServers(servers []string) []string {
+	filtered := make([]string, 0, len(servers))
+	for _, s := range servers {
+		if ip := net.ParseIP(s); ip != nil && ip.IsLoopback() {
+			continue
+		}
+		filtered = append(filtered, s)
+	}
+	return filtered
+}
+
 // WriteResolvConf writes resolv.conf preserving options. It writes via a
 // temp file in the same directory and renames it into place, so readers
 // never observe a partially written file (atomic replace, 0644 mode).
