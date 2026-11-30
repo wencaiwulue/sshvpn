@@ -12,6 +12,15 @@ var (
 	UDPPort = 56789
 )
 
+// DefaultMTU mirrors kubevpn's tun MTU default.
+const DefaultMTU = 1500 - 20 - 8 - 21
+
+// SPoolSize/LPoolSize mirror kubevpn's buffer pool sizes.
+const (
+	SPoolSize = 32 * 1024
+	LPoolSize = 64 * 1024
+)
+
 type StackType string
 
 const (
