@@ -31,7 +31,8 @@ all: sship-all
 .PHONY: sship-all
 sship-all: sship-darwin-amd64 sship-darwin-arm64 \
 sship-windows-amd64 sship-windows-386 sship-windows-arm64 \
-sship-linux-amd64 sship-linux-386 sship-linux-arm64
+sship-linux-amd64 sship-linux-386 sship-linux-arm64 \
+sship-android-arm64
 
 .PHONY: sship
 sship:
@@ -74,6 +75,14 @@ sship-linux-386:
 	CGO_ENABLED=0 GOOS=linux GOARCH=386 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship ${FOLDER}
 	chmod +x $(OUTPUT_DIR)/sship
 # ---------linux-----------
+
+# ---------android-----------
+# arm64 only: android/arm and android/386 require cgo (NDK) to link.
+.PHONY: sship-android-arm64
+sship-android-arm64:
+	CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship ${FOLDER}
+	chmod +x $(OUTPUT_DIR)/sship
+# ---------android-----------
 # ---------e2e-----------
 # Architecture of the docker engine the containers will run on (amd64 in CI,
 # arm64 on Apple Silicon Docker Desktop). The server binary mounted into the

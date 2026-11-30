@@ -18,10 +18,16 @@ jobs:
       contents: write
     strategy:
       matrix:
-        os: [ darwin, windows, linux ]
+        os: [ darwin, windows, linux, android ]
         arch: [ amd64, arm64, 386 ]
         exclude:
           - os: darwin
+            arch: 386
+          # android: arm64 only — android/arm and android/386 need cgo (NDK),
+          # android/amd64 only serves emulators.
+          - os: android
+            arch: amd64
+          - os: android
             arch: 386
     steps:
       - name: Checkout code
