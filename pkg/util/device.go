@@ -1,13 +1,13 @@
 package util
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os/exec"
 	"strings"
 
 	"github.com/libp2p/go-netroute"
-	"github.com/pkg/errors"
 )
 
 func GetDefaultDevice() (*string, error) {
