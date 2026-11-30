@@ -10,6 +10,7 @@ services:
       - ./server-config.yaml:/etc/sshvpn/server.yaml:ro
     command: >
       sh -c "/usr/sbin/sshd -D -e &
+             socat UDP4-LISTEN:7777,fork PIPE &
              exec sshvpn server --config /etc/sshvpn/server.yaml"
   httpbin:
     image: mccutchen/go-httpbin:latest
