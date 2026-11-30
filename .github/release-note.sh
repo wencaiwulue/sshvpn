@@ -61,6 +61,12 @@ curl -LO https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship
 curl -LO https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_windows_386.zip
 \`\`\`
 
+**Android** (arm64, for Termux or embedding; TUN requires root or a host app's VpnService)
+
+\`\`\`
+curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_android_arm64.zip && unzip -d sship sship.zip
+\`\`\`
+
 ## Checksums
 
 SHA256 checksums available for compiled binaries.
@@ -68,9 +74,15 @@ Run \`shasum -a 256 -c checksums.txt\` to verify.
 
 ## Upgrading
 
-Run \`sship upgrade\` to upgrade from a previous version.
+Download the new archive and replace the binary. The client and the server
+must be the same version — upgrade both ends together.
 
 ## Changelog
 
 ${CHANGELOG}
+
+## Detailed notes
+
+See \`docs/release-notes-${RELEASE}.md\` in the repository (when present) and
+the pull requests linked above for the full change description.
 EOF
