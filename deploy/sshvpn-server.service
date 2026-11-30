@@ -1,0 +1,12 @@
+[Unit]
+Description=SSHVPN Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/sshvpn server --config /etc/sshvpn/server.yaml
+Restart=on-failure
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target

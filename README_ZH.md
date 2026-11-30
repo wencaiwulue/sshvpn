@@ -22,9 +22,13 @@ A safety virtual personal network over SSH and Gvisor
 
 ## 内容
 
-1. [快速开始](./README.md#quickstart)
-2. [功能](./README.md#functions)
-3. [架构](./README.md#architecture)
+1. [快速开始](./README_ZH.md#快速开始)
+2. [配置文件](./README_ZH.md#配置文件)
+3. [功能](./README_ZH.md#功能)
+4. [以 systemd 服务运行](./README_ZH.md#以-systemd-服务运行)
+5. [开发与测试](./README_ZH.md#开发与测试)
+6. [架构](./README_ZH.md#架构)
+7. [Roadmap](./README_ZH.md#roadmap)
 
 ## 快速开始
 
@@ -34,8 +38,13 @@ SSH 登录到 ssh server 上
 
 #### 下载 sshvpn 二进制
 
+从最新
+[发布页](https://github.com/wencaiwulue/sshvpn/releases/latest)
+下载对应平台的压缩包，例如 linux/amd64：
+
 ```shell
-curl -Lo sshvpn.zip https://github.com/wencaiwulue/sshvpn/releases/download/v1.0.0/sshvpn_v1.0.0_linux_amd64.zip && unzip -d sshvpn sshvpn.zip && mv ./sshvpn/bin/sshvpn /usr/local/bin
+VERSION=<最新 release tag>
+curl -Lo sshvpn.zip https://github.com/wencaiwulue/sshvpn/releases/download/${VERSION}/sshvpn_${VERSION}_linux_amd64.zip && unzip -d sshvpn sshvpn.zip && mv ./sshvpn/bin/sshvpn /usr/local/bin
 ```
 
 #### 运行 server
@@ -43,6 +52,15 @@ curl -Lo sshvpn.zip https://github.com/wencaiwulue/sshvpn/releases/download/v1.0
 ```shell
 nohup sshvpn server &
 ```
+
+或者使用配置文件（推荐，见[配置文件](./README_ZH.md#配置文件)）：
+
+```shell
+nohup sshvpn server --config /etc/sshvpn/server.yaml &
+```
+
+server 只监听环回地址（默认 `127.0.0.1:56788`），经由 sshd 的
+`direct-tcpip` 转发访问，因此安全边界就是 SSH 认证 —— 不会额外暴露端口。
 
 ### 安装 client（在本地电脑上）
 
@@ -52,13 +70,57 @@ nohup sshvpn server &
 ```shell
 ➜  sshvpn version
 SSHVPN: CLI
-    Version: v1.0.0
+    Version: v1.1.0
     Branch: HEAD
     Git commit: 459082458113b828a5d73c718be42631699b44b2
-    Built time: 2024-02-19 15:25:26
+    Built time: 2026-11-30 15:25:26
     Built OS/Arch: linux/amd64
-    Built Go version: go1.21.7
+    Built Go version: go1.26
 ```
+
+## 配置文件
+
+client 与 server 都支持通过 `--config` 传入 YAML 配置文件。
+优先级：内置默认值 < YAML 文件 < 显式命令行参数（未显式传入的 flag
+不会覆盖文件值）。
+
+`examples/client.yaml`：
+
+```yaml
+ssh:
+  addr: 203.0.113.10:22
+  username: root
+  keyfile: ~/.ssh/id_rsa    # password / gssapi-* 亦可
+
+mode: global                # global | pac
+pac: /etc/sshvpn/proxy.pac  # 本地路径或 https URL，mode=pac 时必填
+stack: dual                 # ipv4 | ipv6 | dual
+extra-cidr:
+  - 192.168.0.0/24
+port: 56788                 # server 环回监听端口，与 server 约定
+log-level: info
+```
+
+`examples/server.yaml`：
+
+```yaml
+listen-addr: 127.0.0.1:56788  # 只监听环回，经由 sshd 认证的转发连接可达
+log-level: info
+```
+
+注意：
+
+- 凭据在文件中为明文 —— 请将文件权限设为 `600`，并优先使用
+  `keyfile` 或 ssh 的 `config-alias` 而非密码。
+- 所有配置键同样可以以命令行参数传入
+  （`--ssh-addr`、`--mode`、`--pac`、`--stack`、`--extra-cidr`、`--port` 等）。
+
+### 单一端口参数
+
+`--tcp-port`/`--udp-port` 已移除：TCP 与 UDP 数据合并走同一条多路复用通道，
+只需 `--port`（默认 `56788`），即 server 的环回监听端口，两端必须一致。
+v1.1.0 起隧道协议也发生变化（yamux + 协议字节 + 显式 UDP 分帧），因此
+**客户端与服务端必须同版本**；旧版客户端配旧版服务端仍可用，但不能与新版混用。
 
 ## 功能
 
@@ -75,11 +137,6 @@ DEBU[0001] [tun] 223.253.0.1: name: utun9, mtu: 1500, addrs: [223.253.0.1/32 fe8
 DEBU[0001] networksetup -getdnsservers Wi-Fi
 DEBU[0001] networksetup -setdnsservers Wi-Fi xxx.xxx.xxx.xxx
 INFO[0001] you can use VPN now~
-DEBU[0001] [TUN-RAW] IP-Protocol: IPv6HopByHop, SRC: fe80::bed0:74ff:fe4c:9790, DST: ff02::16, Length: 96
-DEBU[0001] [TUN-RAW] IP-Protocol: IPv6HopByHop, SRC: fe80::bed0:74ff:fe4c:9790, DST: ff02::16, Length: 76
-DEBU[0001] [TUN-UDP] Debug: LocalPort: 53, LocalAddress: xxx.xxx.xxx.xxx, RemotePort: 60605, RemoteAddress 223.253.0.1
-DEBU[0001] [TUN-UDP] IP-Protocol: UDP, SRC: 223.253.0.1, DST: xxx.xxx.xxx.xxx, Length: 85
-DEBU[0001] [TUN-UDP] Debug: LocalPort: 53, LocalAddress: xxx.xxx.xxx.xxx, RemotePort: 54483, RemoteAddress 223.253.0.1
 ...
 ```
 
@@ -90,7 +147,29 @@ DEBU[0001] [TUN-UDP] Debug: LocalPort: 53, LocalAddress: xxx.xxx.xxx.xxx, Remote
 <!doctype html><html itemscope="" itemtype="http://schema.org/WebPage" lang="en-SG"><head><meta content="text/html; charset=UTF-8" http-equiv="Content-Type"><meta content="/images/branding/googleg/1x/googleg_standard_color_128dp.png" itemprop="image"><title>Google</title><script nonce="KGbHmdii_0HKvWBmaQ_OAQ">...
 ```
 
-发现可以通
+同样可以使用配置文件：
+
+```shell
+➜  ~ sshvpn client --config /etc/sshvpn/client.yaml
+```
+
+### PAC 分流
+
+不把所有流量都送进 VPN，而是由 PAC 文件按目标逐条决定：DIRECT
+（本机直连）还是 PROXY（走隧道）：
+
+```shell
+➜  ~ sshvpn client --config /etc/sshvpn/client.yaml --mode pac --pac /etc/sshvpn/proxy.pac
+```
+
+`--pac` 接受本地文件路径或 http(s) URL。示例见
+[examples/proxy.pac](/examples/proxy.pac)。
+
+**注意 —— 按 IP 而非域名：** 分流判定输入是目标 *IP*（DNS 经由隧道解析），
+因此 PAC 规则应按 IP 书写（`isInNet` 等）。域名规则（对 `host` 做
+`shExpMatch`）仅在客户端本地完成解析时才会命中。PAC 启动时加载或解析失败
+会直接报错退出（不静默回退全局模式）；运行中单次判定失败时该连接走隧道
+并记 warning。
 
 ### 打开本地浏览器，然后电脑上所有的流量都是通过 SSH server 访问的
 
@@ -105,6 +184,53 @@ DEBU[0001] [TUN-UDP] Debug: LocalPort: 53, LocalAddress: xxx.xxx.xxx.xxx, Remote
 - Linux
 - Windows
 
+## 以 systemd 服务运行
+
+服务模板位于 [deploy/](/deploy)：`sshvpn-server.service`（完全无特权，
+`DynamicUser=yes`）与 `sshvpn-client.service`（TUN 设备需要
+`CAP_NET_ADMIN`，其余做了加固）。
+
+```shell
+# 在 server 上
+sudo cp deploy/sshvpn-server.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now sshvpn-server
+
+# 在 client 上
+sudo cp deploy/sshvpn-client.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now sshvpn-client
+```
+
+模板假定二进制位于 `/usr/local/bin/sshvpn`，配置位于
+`/etc/sshvpn/*.yaml`（从 [examples/](/examples) 复制）。两个 unit 均为
+`Restart=on-failure`，client 在非零码退出前会清理 TUN/路由/DNS，重启是安全的。
+
+## 开发与测试
+
+```shell
+go test ./...    # 单元测试
+make test-e2e    # A 档 e2e：docker-compose（sshd + httpbin），无需 root
+```
+
+B 档冒烟测试（`make smoke-test`）会运行真实 client，创建 TUN 设备并把真实
+流量送进隧道。需要 `sudo` 和一台真实的 SSH server：
+
+```shell
+SSHVPN_SSH_ADDR=user@host:22 SSHVPN_SSH_PASSWORD=xxx make smoke-test
+# 或者：SSHVPN_SSH_ADDR=user@host:22 SSHVPN_SSH_KEYFILE=~/.ssh/id_rsa make smoke-test
+```
+
+注意：该测试断言隧道建立后公网出口 IP 发生变化。当测试机与 SSH server
+共用同一公网出口 IP 时（例如都在同一个 NAT/办公网出口后面），该断言可能
+误报失败 —— 隧道实际是通的，只是 IP 没变。
+
 ## 架构
 
 架构可以从这里找到 [这里](/docs/zh/Architecture.md).
+
+## Roadmap
+
+- Android 支持（[issue #15](https://github.com/wencaiwulue/sshvpn/issues/15)）——
+  传输层已与 TUN 处理解耦，移植难度下降，但尚未排期。
+- yamux 之上的传输层进一步优化：流池化、流优先级。
