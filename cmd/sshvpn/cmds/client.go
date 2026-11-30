@@ -10,9 +10,9 @@ import (
 	"github.com/wencaiwulue/kubevpn/v2/pkg/driver"
 	"github.com/wencaiwulue/kubevpn/v2/pkg/util"
 
-	"github.com/wencaiwulue/tlstunnel/pkg/client"
-	"github.com/wencaiwulue/tlstunnel/pkg/config"
-	pkgutil "github.com/wencaiwulue/tlstunnel/pkg/util"
+	"github.com/wencaiwulue/sshvpn/pkg/client"
+	"github.com/wencaiwulue/sshvpn/pkg/config"
+	pkgutil "github.com/wencaiwulue/sshvpn/pkg/util"
 )
 
 func CmdClient() *cobra.Command {

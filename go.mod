@@ -1,4 +1,4 @@
-module github.com/wencaiwulue/tlstunnel
+module github.com/wencaiwulue/sshvpn
 
 go 1.21
 

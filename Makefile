@@ -8,7 +8,7 @@ GOARCH := $(shell go env GOHOSTARCH)
 TARGET := sshvpn-${GOOS}-${GOARCH}
 OS_ARCH := ${GOOS}/${GOARCH}
 
-BASE := github.com/wencaiwulue/tlstunnel
+BASE := github.com/wencaiwulue/sshvpn
 FOLDER := ${BASE}/cmd/sshvpn
 BUILD_DIR := ./build
 OUTPUT_DIR := ./bin

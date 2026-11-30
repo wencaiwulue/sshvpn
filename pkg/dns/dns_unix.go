@@ -15,7 +15,7 @@ import (
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 
-	"github.com/wencaiwulue/tlstunnel/pkg/util"
+	"github.com/wencaiwulue/sshvpn/pkg/util"
 )
 
 // GetDnsServers networksetup -getdnsservers Wi-Fi

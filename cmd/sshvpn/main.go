@@ -7,7 +7,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
-	"github.com/wencaiwulue/tlstunnel/cmd/sshvpn/cmds"
+	"github.com/wencaiwulue/sshvpn/cmd/sshvpn/cmds"
 )
 
 func main() {

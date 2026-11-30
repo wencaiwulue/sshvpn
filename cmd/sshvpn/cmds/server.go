@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wencaiwulue/tlstunnel/pkg/config"
-	"github.com/wencaiwulue/tlstunnel/pkg/server"
+	"github.com/wencaiwulue/sshvpn/pkg/config"
+	"github.com/wencaiwulue/sshvpn/pkg/server"
 )
 
 func CmdServer() *cobra.Command {

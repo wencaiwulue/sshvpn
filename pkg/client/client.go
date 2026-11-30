@@ -15,9 +15,9 @@ import (
 	pkgtun "github.com/wencaiwulue/kubevpn/v2/pkg/tun"
 	pkgutil "github.com/wencaiwulue/kubevpn/v2/pkg/util"
 
-	"github.com/wencaiwulue/tlstunnel/pkg/config"
-	pkgdns "github.com/wencaiwulue/tlstunnel/pkg/dns"
-	"github.com/wencaiwulue/tlstunnel/pkg/tun"
+	"github.com/wencaiwulue/sshvpn/pkg/config"
+	pkgdns "github.com/wencaiwulue/sshvpn/pkg/dns"
+	"github.com/wencaiwulue/sshvpn/pkg/tun"
 )
 
 func Connect(ctx context.Context, CIDRs []string, conf pkgutil.SshConfig, mode config.ProxyType, stackType config.StackType) error {
