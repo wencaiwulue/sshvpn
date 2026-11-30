@@ -19,3 +19,16 @@ const (
 	SingleStackIPv6 = StackType("ipv6")
 	DualStack       = StackType("dual")
 )
+
+// temporary until Task 10 provides the real implementation
+type ServerConfig struct {
+	ListenAddr string
+}
+
+func DefaultServerListenAddr() string { return "127.0.0.1:56788" }
+
+func DefaultServerConfig() *ServerConfig { return &ServerConfig{ListenAddr: DefaultServerListenAddr()} }
+
+func LoadServerConfig(path string) (*ServerConfig, error) { return DefaultServerConfig(), nil }
+
+func (c *ServerConfig) Apply() error { return nil }
