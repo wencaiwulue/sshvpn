@@ -78,9 +78,33 @@ func TestProxyInfoUnknownProtoRejected(t *testing.T) {
 	full := &bytes.Buffer{}
 	_ = WriteProxyInfo(full, ProtoTCP, fakeID())
 	b := append([]byte(nil), full.Bytes()...)
-	b[6] = 0x07 // overwrite proto byte
-	if _, _, err := ReadProxyInfo(bytes.NewReader(b)); err == nil {
+	b[0] = 0x07 // overwrite proto byte (first byte of the stream)
+	_, id, err := ReadProxyInfo(bytes.NewReader(b))
+	if err == nil {
 		t.Error("expected error for unknown proto byte")
+	}
+	if id.LocalPort != 0 || id.RemotePort != 0 {
+		t.Errorf("id = %+v on error, want zero value", id)
+	}
+}
+
+func TestProxyInfoBadAddrLenRejected(t *testing.T) {
+	// Patch each address-length byte to an invalid value (5 is neither 4 nor
+	// 16) and append one payload byte so the reads would otherwise succeed:
+	// the failure must come from length validation, not from an EOF.
+	for _, idx := range []int{5, 6} {
+		full := &bytes.Buffer{}
+		_ = WriteProxyInfo(full, ProtoTCP, fakeID())
+		b := append([]byte(nil), full.Bytes()...)
+		b[idx] = 5
+		b = append(b, 0xFF)
+		_, id, err := ReadProxyInfo(bytes.NewReader(b))
+		if err == nil {
+			t.Errorf("addr length byte hdr[%d]=5: expected error", idx)
+		}
+		if id.LocalPort != 0 || id.RemotePort != 0 {
+			t.Errorf("id = %+v on error, want zero value", id)
+		}
 	}
 }
 

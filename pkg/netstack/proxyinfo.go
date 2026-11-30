@@ -33,11 +33,11 @@ func WriteProxyInfo(w io.Writer, proto byte, id stack.TransportEndpointID) error
 		return fmt.Errorf("unknown protocol byte %#x", proto)
 	}
 	var hdr [7]byte
-	binary.BigEndian.PutUint16(hdr[0:2], id.LocalPort)
-	binary.BigEndian.PutUint16(hdr[2:4], id.RemotePort)
-	hdr[4] = byte(id.LocalAddress.Len())
-	hdr[5] = byte(id.RemoteAddress.Len())
-	hdr[6] = proto
+	hdr[0] = proto
+	binary.BigEndian.PutUint16(hdr[1:3], id.LocalPort)
+	binary.BigEndian.PutUint16(hdr[3:5], id.RemotePort)
+	hdr[5] = byte(id.LocalAddress.Len())
+	hdr[6] = byte(id.RemoteAddress.Len())
 	if _, err := w.Write(hdr[:]); err != nil {
 		return err
 	}
@@ -52,21 +52,27 @@ func WriteProxyInfo(w io.Writer, proto byte, id stack.TransportEndpointID) error
 func ReadProxyInfo(r io.Reader) (proto byte, id stack.TransportEndpointID, err error) {
 	var hdr [7]byte
 	if _, err = io.ReadFull(r, hdr[:]); err != nil {
-		return 0, id, fmt.Errorf("read header: %w", err)
+		return 0, stack.TransportEndpointID{}, fmt.Errorf("read header: %w", err)
 	}
-	if hdr[6] != ProtoTCP && hdr[6] != ProtoUDP {
-		return 0, id, fmt.Errorf("unknown protocol byte %#x", hdr[6])
+	if hdr[0] != ProtoTCP && hdr[0] != ProtoUDP {
+		return 0, stack.TransportEndpointID{}, fmt.Errorf("unknown protocol byte %#x", hdr[0])
 	}
-	proto = hdr[6]
-	id.LocalPort = binary.BigEndian.Uint16(hdr[0:2])
-	id.RemotePort = binary.BigEndian.Uint16(hdr[2:4])
-	local := make([]byte, hdr[4])
+	proto = hdr[0]
+	if hdr[5] != 4 && hdr[5] != 16 {
+		return 0, stack.TransportEndpointID{}, fmt.Errorf("invalid local address length %d", hdr[5])
+	}
+	if hdr[6] != 4 && hdr[6] != 16 {
+		return 0, stack.TransportEndpointID{}, fmt.Errorf("invalid remote address length %d", hdr[6])
+	}
+	id.LocalPort = binary.BigEndian.Uint16(hdr[1:3])
+	id.RemotePort = binary.BigEndian.Uint16(hdr[3:5])
+	local := make([]byte, hdr[5])
 	if _, err = io.ReadFull(r, local); err != nil {
-		return 0, id, fmt.Errorf("read local addr: %w", err)
+		return 0, stack.TransportEndpointID{}, fmt.Errorf("read local addr: %w", err)
 	}
-	remote := make([]byte, hdr[5])
+	remote := make([]byte, hdr[6])
 	if _, err = io.ReadFull(r, remote); err != nil {
-		return 0, id, fmt.Errorf("read remote addr: %w", err)
+		return 0, stack.TransportEndpointID{}, fmt.Errorf("read remote addr: %w", err)
 	}
 	id.LocalAddress = tcpip.AddrFromSlice(local)
 	id.RemoteAddress = tcpip.AddrFromSlice(remote)
