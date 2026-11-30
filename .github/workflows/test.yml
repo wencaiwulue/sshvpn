@@ -21,10 +21,15 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # action v6 only ships golangci-lint v1.x binaries (built with go1.24,
+      # which cannot lint a go 1.26 module). v7 + goinstall builds the v2
+      # binary with this job's Go toolchain, so the targeted Go version is
+      # always supported. .golangci.yml is already v2-format.
       - name: Lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v7
         with:
           version: latest
+          install-mode: goinstall
 
       - name: E2E
         run: make test-e2e
