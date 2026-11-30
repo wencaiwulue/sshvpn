@@ -5,30 +5,28 @@ import (
 	"os"
 	"os/signal"
 
-	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
-	"github.com/wencaiwulue/kubevpn/v2/pkg/driver"
-	"github.com/wencaiwulue/kubevpn/v2/pkg/util"
 
 	"github.com/wencaiwulue/sshvpn/pkg/client"
 	"github.com/wencaiwulue/sshvpn/pkg/config"
-	pkgutil "github.com/wencaiwulue/sshvpn/pkg/util"
+	"github.com/wencaiwulue/sshvpn/pkg/driver"
+	"github.com/wencaiwulue/sshvpn/pkg/ssh"
+	"github.com/wencaiwulue/sshvpn/pkg/util"
 )
 
 func CmdClient() *cobra.Command {
-	var mode config.ProxyType
-	var stack config.StackType
-	var pacPath string
+	var configPath string
+	var mode, stack, pacPath string
 	var extraCIDR []string
-	var sshConf util.SshConfig
+	var port int
+	var sshConf ssh.SshConfig
 
 	cmd := &cobra.Command{
 		Use:   "client",
-		Short: "client to connect server",
-		Long:  `client to connect server`,
+		Short: "connect to remote network via ssh",
 		PreRun: func(cmd *cobra.Command, args []string) {
-			if !pkgutil.IsAdmin() {
-				pkgutil.RunWithElevated()
+			if !util.IsAdmin() {
+				util.RunWithElevated()
 				os.Exit(0)
 			}
 			if util.IsWindows() {
@@ -36,44 +34,83 @@ func CmdClient() *cobra.Command {
 			}
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			switch mode {
-			case config.ProxyTypeGlobal:
-				//if len(remote) == 0 {
-				//	log.Fatal("Globe mode, remote ip should not be empty")
-				//}
-			case config.ProxyTypePAC:
-				if len(pacPath) == 0 {
-					log.Fatal("PAC mode, PAC path should not be empty")
+			cfg := config.DefaultClientConfig()
+			if configPath != "" {
+				var err error
+				cfg, err = config.LoadClientConfig(configPath)
+				if err != nil {
+					return err
 				}
-			default:
-				log.Fatal("Not support proxy mode " + mode)
 			}
-			ctx, cancelFunc := context.WithCancel(cmd.Context())
-			defer cancelFunc()
+			// flags override config file
+			f := cmd.Flags()
+			if f.Changed("mode") {
+				cfg.Mode = mode
+			}
+			if f.Changed("pac") {
+				cfg.PAC = pacPath
+			}
+			if f.Changed("stack") {
+				cfg.Stack = stack
+			}
+			if f.Changed("extra-cidr") {
+				cfg.ExtraCIDR = extraCIDR
+			}
+			if f.Changed("port") {
+				cfg.Port = port
+			}
+			if f.Changed("ssh-addr") {
+				cfg.SSH.Addr = sshConf.Addr
+			}
+			if f.Changed("ssh-username") {
+				cfg.SSH.User = sshConf.User
+			}
+			if f.Changed("ssh-password") {
+				cfg.SSH.Password = sshConf.Password
+			}
+			if f.Changed("ssh-keyfile") {
+				cfg.SSH.Keyfile = sshConf.Keyfile
+			}
+			if f.Changed("ssh-alias") {
+				cfg.SSH.ConfigAlias = sshConf.ConfigAlias
+			}
+			if f.Changed("gssapi-password") {
+				cfg.SSH.GSSAPIPassword = sshConf.GSSAPIPassword
+			}
+			if f.Changed("gssapi-keytab") {
+				cfg.SSH.GSSAPIKeytabConf = sshConf.GSSAPIKeytabConf
+			}
+			if f.Changed("gssapi-cache") {
+				cfg.SSH.GSSAPICacheFile = sshConf.GSSAPICacheFile
+			}
+			if err := cfg.Apply(); err != nil {
+				return err
+			}
+
+			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
 			go func() {
-				signals := make(chan os.Signal)
+				signals := make(chan os.Signal, 1)
 				signal.Notify(signals, os.Kill, os.Interrupt)
 				<-signals
-				cancelFunc()
+				cancel()
 			}()
 			defer driver.UninstallWireGuardTunDriver()
-			return client.Connect(ctx, extraCIDR, sshConf, mode, stack)
+			return client.Connect(ctx, cfg)
 		},
 		SilenceUsage: true,
 	}
-	cmd.Flags().StringVar((*string)(&mode), "mode", string(config.ProxyTypeGlobal), "Only support mode globe or pac")
-	_ = cmd.Flags().MarkHidden("mode")
-	cmd.Flags().StringVar(&pacPath, "pac", "", "The path of PAC, can be a url or local path")
-	_ = cmd.Flags().MarkHidden("pac")
-	cmd.Flags().IntVarP(&config.TCPPort, "tcp-port", "t", config.TCPPort, "The tcp port of remote linux server")
-	cmd.Flags().IntVarP(&config.UDPPort, "udp-port", "u", config.UDPPort, "The udp port of remote linux server")
-	cmd.Flags().StringVar((*string)(&stack), "stack", string(config.DualStack), string("Network stack. ["+config.SingleStackIPv4+"|"+config.SingleStackIPv6+"|"+config.DualStack+"]"))
-	cmd.Flags().StringArrayVar(&extraCIDR, "extra-cidr", []string{}, "CIDR string, eg: --cidr 192.168.0.159/24 --cidr 192.168.1.160/32")
+	cmd.Flags().StringVar(&configPath, "config", "", "path to YAML config file")
+	cmd.Flags().StringVar(&mode, "mode", string(config.ProxyTypeGlobal), "proxy mode: global or pac")
+	cmd.Flags().StringVar(&pacPath, "pac", "", "PAC file path or URL (mode=pac)")
+	cmd.Flags().StringVar(&stack, "stack", string(config.DualStack), "network stack: ipv4|ipv6|dual")
+	cmd.Flags().StringArrayVar(&extraCIDR, "extra-cidr", []string{}, "extra CIDRs to route via VPN, eg --extra-cidr 192.168.0.0/24")
+	cmd.Flags().IntVar(&port, "port", config.DefaultPort, "sshvpn server port on the remote host")
 	addSshFlags(cmd, &sshConf)
 	return cmd
 }
 
-func addSshFlags(cmd *cobra.Command, sshConf *util.SshConfig) {
+func addSshFlags(cmd *cobra.Command, sshConf *ssh.SshConfig) {
 	// for ssh jumper host
 	cmd.Flags().StringVar(&sshConf.Addr, "ssh-addr", "", "Optional ssh jump server address to dial as <hostname>:<port>, eg: 127.0.0.1:22")
 	cmd.Flags().StringVar(&sshConf.User, "ssh-username", "", "Optional username for ssh jump server")

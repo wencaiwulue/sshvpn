@@ -12,13 +12,6 @@ const (
 // DefaultPort is the sshvpn server loopback port (replaces tcp/udp port pair).
 const DefaultPort = 56788
 
-// Deprecated: TCPPort/UDPPort are the pre-v1.1 port pair, kept only until the
-// old client command is rewritten in Task 11. Do not use in new code.
-var (
-	TCPPort = 56788
-	UDPPort = 56789
-)
-
 // DefaultMTU mirrors kubevpn's tun MTU default.
 const DefaultMTU = 1500 - 20 - 8 - 21
 

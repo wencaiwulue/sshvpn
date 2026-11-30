@@ -5,61 +5,64 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/netip"
-	"strings"
 
-	"github.com/containernetworking/cni/pkg/types"
 	"github.com/miekg/dns"
-	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
-	pkgtun "github.com/wencaiwulue/kubevpn/v2/pkg/tun"
-	pkgutil "github.com/wencaiwulue/kubevpn/v2/pkg/util"
+	gossh "golang.org/x/crypto/ssh"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
 	"github.com/wencaiwulue/sshvpn/pkg/config"
 	pkgdns "github.com/wencaiwulue/sshvpn/pkg/dns"
+	"github.com/wencaiwulue/sshvpn/pkg/mode"
+	"github.com/wencaiwulue/sshvpn/pkg/netstack"
+	"github.com/wencaiwulue/sshvpn/pkg/ssh"
 	"github.com/wencaiwulue/sshvpn/pkg/tun"
+	"github.com/wencaiwulue/sshvpn/pkg/util"
 )
 
-func Connect(ctx context.Context, CIDRs []string, conf pkgutil.SshConfig, mode config.ProxyType, stackType config.StackType) error {
-	resolvConf, err := getDnsConfig(conf)
+// Connect brings up the VPN: SSH dial -> tunnel -> TUN -> gVisor stack.
+func Connect(ctx context.Context, cfg *config.ClientConfig) error {
+	// 1. SSH connection
+	sshClient, err := ssh.DialSshRemote(ctx, &cfg.SSH, nil)
+	if err != nil {
+		return fmt.Errorf("ssh dial: %w", err)
+	}
+	defer sshClient.Close()
+
+	// 2. remote DNS config
+	resolvConf, err := getDnsConfig(sshClient)
 	if err != nil {
 		return err
 	}
 
-	var routes []types.Route
-	for _, r := range CIDRs {
-		_, c, err := net.ParseCIDR(r)
+	// 3. router (global or PAC)
+	var router netstack.Router
+	switch cfg.Mode {
+	case string(config.ProxyTypePAC):
+		pac, err := mode.Load(cfg.PAC)
 		if err != nil {
-			return fmt.Errorf("invalid cidr %s, err: %v", r, err)
+			return fmt.Errorf("load PAC: %w", err)
 		}
-		routes = append(routes, types.Route{Dst: *c})
+		router = pacRouter{pac: pac}
+	default:
+		router = globalRouter{}
 	}
-	for _, server := range resolvConf.Servers {
-		routes = append(routes, types.Route{
-			Dst: net.IPNet{
-				IP:   net.ParseIP(server),
-				Mask: net.CIDRMask(len(net.ParseIP(server))*8, len(net.ParseIP(server))*8),
-			},
-		})
+
+	// 4. tunnel (single yamux session over one direct-tcpip channel)
+	session, err := netstack.DialTunnel(sshClient, fmt.Sprintf("127.0.0.1:%d", cfg.Port))
+	if err != nil {
+		return err
 	}
-	ipv4 := net.ParseIP("223.253.0.1")
-	ipv6 := net.ParseIP("efff:ffff:ffff:ffff:ffff:ffff:ffff:8888")
-	addr4 := (&net.IPNet{IP: ipv4, Mask: net.CIDRMask(32, 32)}).String()
-	addr6 := (&net.IPNet{IP: ipv6, Mask: net.CIDRMask(128, 128)}).String()
-	tunConf := pkgtun.Config{
-		MTU:    1500,
-		Routes: routes,
+	defer session.Close()
+	dialer := func(ctx context.Context) (net.Conn, error) { return session.Open() }
+
+	// 5. TUN device with routes for extra CIDRs and remote DNS servers
+	tunConf, err := buildTunConf(cfg, resolvConf)
+	if err != nil {
+		return err
 	}
-	switch stackType {
-	case config.SingleStackIPv4:
-		tunConf.Addr = addr4
-	case config.SingleStackIPv6:
-		tunConf.Addr6 = addr6
-	case config.DualStack:
-		tunConf.Addr = addr4
-		tunConf.Addr6 = addr6
-	}
-	listener, err := pkgtun.Listener(tunConf)
+	listener, err := tun.Listener(tunConf)
 	if err != nil {
 		return err
 	}
@@ -69,94 +72,96 @@ func Connect(ctx context.Context, CIDRs []string, conf pkgutil.SshConfig, mode c
 		return err
 	}
 	defer tunConn.Close()
-	addr := listener.Addr().(*net.IPAddr)
-	device, err := pkgutil.GetTunDevice(addr.IP)
+	device, err := util.GetTunDevice(listener.Addr().(*net.IPAddr).IP)
 	if err != nil {
 		return err
 	}
 
-	err = pkgdns.Append(ctx, *resolvConf, device)
-	if err != nil {
+	// 6. DNS
+	if err := pkgdns.Append(ctx, *resolvConf, device); err != nil {
 		return err
 	}
 	defer func() {
-		err := pkgdns.Remove(context.Background(), *resolvConf, device)
-		if err != nil {
+		if err := pkgdns.Remove(context.Background(), *resolvConf, device); err != nil {
 			log.Error(err)
 		}
 	}()
-	tcpAddr, udpAddr, err := getForwardAddr(ctx, conf)
+
+	// 7. gVisor stack (create first, then attach handlers — the forwarder
+	// constructors need the stack, so handler wiring happens after creation)
+	endpoint := tun.NewTunEndpoint(ctx, tunConn, uint32(tunConf.MTU))
+	s, err := NewStack(ctx, endpoint)
 	if err != nil {
 		return err
 	}
-	endpoint := tun.NewTunEndpoint(ctx, tunConn, uint32(tunConf.MTU))
-	stack := NewStack(ctx, endpoint, device, tcpAddr, udpAddr)
-	go stack.Wait()
+	onAnswer := newDNSAnswerRouter(device.Name)
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, netstack.TCPForwarder(s, router, dialer))
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, netstack.UDPForwarder(s, router, dialer, onAnswer))
+	go s.Wait()
 
-	log.Infof("you can use VPN now~")
-	<-ctx.Done()
-	return ctx.Err()
+	log.Infof("sshvpn is up, press ctrl-c to stop")
+
+	// 8. block until ctx done or tunnel death
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-session.CloseChan():
+		return fmt.Errorf("tunnel closed")
+	}
 }
 
-func getForwardAddr(ctx context.Context, conf pkgutil.SshConfig) (string, string, error) {
-	tcpPort, err := pkgutil.GetAvailableTCPPortOrDie()
-	if err != nil {
-		return "", "", err
+// buildTunConf builds the TUN device config: addresses per stack setting,
+// routes for the configured extra CIDRs and /32 routes for the remote DNS
+// servers.
+func buildTunConf(cfg *config.ClientConfig, resolvConf *dns.ClientConfig) (tun.Config, error) {
+	var routes []tun.Route
+	for _, r := range cfg.ExtraCIDR {
+		_, c, err := net.ParseCIDR(r)
+		if err != nil {
+			return tun.Config{}, fmt.Errorf("invalid cidr %s: %v", r, err)
+		}
+		routes = append(routes, tun.Route{Dst: *c})
 	}
-	udpPort, err := pkgutil.GetAvailableUDPPortOrDie()
-	if err != nil {
-		return "", "", err
+	for _, server := range resolvConf.Servers {
+		ip := net.ParseIP(server)
+		if ip == nil {
+			continue
+		}
+		bits := 32
+		if ip.To4() == nil {
+			bits = 128
+		}
+		routes = append(routes, tun.Route{Dst: net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}})
 	}
-
-	portPair := []string{
-		fmt.Sprintf("%d:%d", tcpPort, config.TCPPort),
-		fmt.Sprintf("%d:%d", udpPort, config.UDPPort),
+	c := tun.Config{
+		MTU:    1500,
+		Routes: routes,
 	}
-	err = portMap(ctx, &conf, portPair)
-	if err != nil {
-		return "", "", err
+	ipv4 := net.ParseIP("223.253.0.1")
+	ipv6 := net.ParseIP("efff:ffff:ffff:ffff:ffff:ffff:ffff:8888")
+	addr4 := (&net.IPNet{IP: ipv4, Mask: net.CIDRMask(32, 32)}).String()
+	addr6 := (&net.IPNet{IP: ipv6, Mask: net.CIDRMask(128, 128)}).String()
+	switch cfg.Stack {
+	case string(config.SingleStackIPv4):
+		c.Addr = addr4
+	case string(config.SingleStackIPv6):
+		c.Addr6 = addr6
+	default:
+		c.Addr = addr4
+		c.Addr6 = addr6
 	}
-	tcpAddr := fmt.Sprintf("tcp://127.0.0.1:%d", tcpPort)
-	udpAddr := fmt.Sprintf("tcp://127.0.0.1:%d", udpPort)
-	return tcpAddr, udpAddr, nil
+	return c, nil
 }
 
-func getDnsConfig(conf pkgutil.SshConfig) (*dns.ClientConfig, error) {
-	client, err := pkgutil.DialSshRemote(&conf)
+// getDnsConfig reads and parses the remote host's /etc/resolv.conf.
+func getDnsConfig(sshClient *gossh.Client) (*dns.ClientConfig, error) {
+	stdout, errout, err := ssh.RemoteRun(sshClient, "cat /etc/resolv.conf", nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read remote resolv.conf: %w: %s", err, errout)
 	}
-	stdout, errout, err := pkgutil.RemoteRun(client, "cat /etc/resolv.conf", nil)
+	resolvConf, err := dns.ClientConfigFromReader(bytes.NewReader(stdout))
 	if err != nil {
-		return nil, errors.Wrap(err, string(errout))
-	}
-	resolvConf, err := dns.ClientConfigFromReader(bytes.NewBufferString(string(stdout)))
-	if err != nil {
-		return nil, errors.Wrap(err, string(stdout))
+		return nil, fmt.Errorf("parse remote resolv.conf: %w", err)
 	}
 	return resolvConf, nil
-}
-
-// portPair is local:remote
-func portMap(ctx context.Context, conf *pkgutil.SshConfig, portPair []string) error {
-	for _, s := range portPair {
-		ports := strings.Split(s, ":")
-		if len(ports) != 2 {
-			return fmt.Errorf("port pair %s is invalid", s)
-		}
-		local, err := netip.ParseAddrPort(net.JoinHostPort("127.0.0.1", ports[0]))
-		if err != nil {
-			return err
-		}
-		var remote netip.AddrPort
-		remote, err = netip.ParseAddrPort(net.JoinHostPort("127.0.0.1", ports[1]))
-		if err != nil {
-			return err
-		}
-		err = pkgutil.PortMapUntil(ctx, conf, remote, local)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }

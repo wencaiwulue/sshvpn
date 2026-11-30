@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "net/http/pprof"
+	"os"
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -12,13 +13,16 @@ import (
 
 func main() {
 	cmd := NewTunnelCommand()
-	logrus.SetLevel(logrus.DebugLevel)
+	logrus.SetLevel(logrus.InfoLevel) // Apply() refines per command
 	cmd.AddCommand(
 		cmds.CmdServer(),
 		cmds.CmdClient(),
 		cmds.CmdVersion(),
 	)
-	_ = cmd.ExecuteContext(context.Background())
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		logrus.Error(err)
+		os.Exit(1) // non-zero exit feeds systemd Restart=on-failure
+	}
 }
 
 func NewTunnelCommand() *cobra.Command {
