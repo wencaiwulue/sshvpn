@@ -3,18 +3,21 @@
 package tun
 
 import (
-	"errors"
 	"fmt"
 	"net"
-	"syscall"
+	"os/exec"
+	"strings"
 
-	"github.com/docker/libcontainer/netlink"
 	log "github.com/sirupsen/logrus"
 	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/wencaiwulue/sshvpn/pkg/config"
 )
 
+// createTun creates the TUN device and configures it (mtu, addresses, up,
+// routes) via the iproute2 `ip` command, replacing the docker/libcontainer
+// netlink helpers previously used. Mirrors the darwin implementation, which
+// shells out to ifconfig/route.
 func createTun(cfg Config) (conn net.Conn, itf *net.Interface, err error) {
 	if cfg.Addr == "" && cfg.Addr6 == "" {
 		err = fmt.Errorf("ipv4 address and ipv6 address can not be empty at same time")
@@ -51,13 +54,13 @@ func createTun(cfg Config) (conn net.Conn, itf *net.Interface, err error) {
 	if err != nil {
 		return
 	}
-	var ifc *net.Interface
-	if ifc, err = net.InterfaceByName(name); err != nil {
+	// Fail fast if the interface is not visible to the kernel yet.
+	if _, err = net.InterfaceByName(name); err != nil {
 		err = fmt.Errorf("could not find interface name: %s", err)
 		return
 	}
 
-	if err = netlink.NetworkSetMTU(ifc, mtu); err != nil {
+	if err = ipCmd("link set dev %s mtu %d", name, mtu); err != nil {
 		err = fmt.Errorf("can not setup mtu %d to device %s : %v", mtu, name, err)
 		return
 	}
@@ -67,7 +70,7 @@ func createTun(cfg Config) (conn net.Conn, itf *net.Interface, err error) {
 		if ipv4, ipv4CIDR, err = net.ParseCIDR(cfg.Addr); err != nil {
 			return
 		}
-		if err = netlink.NetworkLinkAddIp(ifc, ipv4, ipv4CIDR); err != nil {
+		if err = ipCmd("addr add %s dev %s", ipv4CIDR.String(), name); err != nil {
 			err = fmt.Errorf("can not set ipv4 address %s to device %s : %v", ipv4.String(), name, err)
 			return
 		}
@@ -78,13 +81,13 @@ func createTun(cfg Config) (conn net.Conn, itf *net.Interface, err error) {
 		if ipv6, ipv6CIDR, err = net.ParseCIDR(cfg.Addr6); err != nil {
 			return
 		}
-		if err = netlink.NetworkLinkAddIp(ifc, ipv6, ipv6CIDR); err != nil {
+		if err = ipCmd("addr add %s dev %s", ipv6CIDR.String(), name); err != nil {
 			err = fmt.Errorf("can not setup ipv6 address %s to device %s : %v", ipv6.String(), name, err)
 			return
 		}
 	}
 
-	if err = netlink.NetworkLinkUp(ifc); err != nil {
+	if err = ipCmd("link set dev %s up", name); err != nil {
 		err = fmt.Errorf("can not up device %s : %v", name, err)
 		return
 	}
@@ -110,12 +113,33 @@ func addTunRoutes(ifName string, routes ...Route) error {
 		if route.Dst.String() == "" {
 			continue
 		}
-		cmd := fmt.Sprintf("ip route add %s dev %s", route.Dst.String(), ifName)
-		log.Debugf("[tun] %s", cmd)
-		err := netlink.AddRoute(route.Dst.String(), "", "", ifName)
-		if err != nil && !errors.Is(err, syscall.EEXIST) {
-			return fmt.Errorf("%s: %v", cmd, err)
+		// iproute2 needs the -6 flag to install an IPv6 route into the
+		// right table; `ip route add` auto-detects it on modern versions,
+		// but pass it explicitly for older ones.
+		family := ""
+		if route.Dst.IP.To4() == nil {
+			family = "-6"
 		}
+		cmd := fmt.Sprintf("ip %s route add %s dev %s", family, route.Dst.String(), ifName)
+		log.Debugf("[tun] %s", cmd)
+		args := strings.Fields(cmd)
+		out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+		// Tolerate a route that already exists, like the old netlink
+		// helper did (syscall.EEXIST).
+		if err != nil && !strings.Contains(strings.ToLower(string(out)), "file exists") {
+			return fmt.Errorf("%s: %v: %s", cmd, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+// ipCmd runs `ip <format>` and logs the command.
+func ipCmd(format string, a ...interface{}) error {
+	cmd := fmt.Sprintf("ip "+format, a...)
+	log.Debugf("[tun] %s", cmd)
+	args := strings.Fields(cmd)
+	if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %v: %s", cmd, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

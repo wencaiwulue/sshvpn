@@ -16,15 +16,6 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 )
 
-var _ stack.UniqueID = (*id)(nil)
-
-type id struct {
-}
-
-func (i id) UniqueID() uint64 {
-	return 1
-}
-
 // NewStack creates the gVisor network stack attached to the TUN link
 // endpoint. Transport handlers are NOT wired here; the caller registers
 // netstack.TCPForwarder/UDPForwarder via SetTransportProtocolHandler after
@@ -47,7 +38,6 @@ func NewStack(ctx context.Context, tun stack.LinkEndpoint) (*stack.Stack, error)
 		// Enable raw sockets for users with sufficient
 		// privileges.
 		RawFactory: raw.EndpointFactory{},
-		UniqueID:   id{},
 	})
 
 	s.SetRouteTable([]tcpip.Route{
