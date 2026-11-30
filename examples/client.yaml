@@ -1,0 +1,12 @@
+ssh:
+  addr: 203.0.113.10:22
+  username: root
+  keyfile: ~/.ssh/id_rsa    # password / gssapi-* 亦可
+
+mode: global                # global | pac
+pac: /etc/sshvpn/proxy.pac  # 本地路径或 https URL，mode=pac 时必填
+stack: dual                 # ipv4 | ipv6 | dual
+extra-cidr:
+  - 192.168.0.0/24
+port: 56788                 # server 环回监听端口，与 server 约定
+log-level: info

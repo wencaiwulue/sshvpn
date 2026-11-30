@@ -4,16 +4,16 @@ import "net"
 
 // SshConfig holds the configuration for an SSH connection including authentication credentials and jump host settings.
 type SshConfig struct {
-	Addr        string
-	User        string
-	Password    string
-	Keyfile     string
-	Jump        string
-	ConfigAlias string
+	Addr        string `yaml:"addr"`
+	User        string `yaml:"username"`
+	Password    string `yaml:"password"`
+	Keyfile     string `yaml:"keyfile"`
+	Jump        string `yaml:"jump"`
+	ConfigAlias string `yaml:"config-alias"`
 	// GSSAPI
-	GSSAPIKeytabConf string
-	GSSAPIPassword   string
-	GSSAPICacheFile  string
+	GSSAPIKeytabConf string `yaml:"gssapi-keytab-conf"`
+	GSSAPIPassword   string `yaml:"gssapi-password"`
+	GSSAPICacheFile  string `yaml:"gssapi-cache-file"`
 }
 
 // IsEmpty reports whether the SSH config has no address, alias, or jump host configured.

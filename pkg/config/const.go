@@ -1,5 +1,7 @@
 package config
 
+import "fmt"
+
 type ProxyType string
 
 const (
@@ -7,6 +9,11 @@ const (
 	ProxyTypeGlobal = ProxyType("global")
 )
 
+// DefaultPort is the sshvpn server loopback port (replaces tcp/udp port pair).
+const DefaultPort = 56788
+
+// Deprecated: TCPPort/UDPPort are the pre-v1.1 port pair, kept only until the
+// old client command is rewritten in Task 11. Do not use in new code.
 var (
 	TCPPort = 56788
 	UDPPort = 56789
@@ -29,15 +36,6 @@ const (
 	DualStack       = StackType("dual")
 )
 
-// temporary until Task 10 provides the real implementation
-type ServerConfig struct {
-	ListenAddr string
-}
-
-func DefaultServerListenAddr() string { return "127.0.0.1:56788" }
-
-func DefaultServerConfig() *ServerConfig { return &ServerConfig{ListenAddr: DefaultServerListenAddr()} }
-
-func LoadServerConfig(path string) (*ServerConfig, error) { return DefaultServerConfig(), nil }
-
-func (c *ServerConfig) Apply() error { return nil }
+// DefaultServerListenAddr returns the default loopback listen address of the
+// sshvpn server, reached via the sshd-authenticated forward connection.
+func DefaultServerListenAddr() string { return fmt.Sprintf("127.0.0.1:%d", DefaultPort) }
