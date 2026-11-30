@@ -58,6 +58,11 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 
 	// stream -> udp (framed)
 	go func() {
+		// Closing the socket on exit unblocks the remote.Read below when the
+		// tunnel stream dies while the UDP target is idle. The function-level
+		// deferred Close then double-closes harmlessly (net.UDPConn.Close is
+		// safe to call twice; the second call just returns net.ErrClosed).
+		defer remote.Close()
 		for {
 			data, err := ReadDatagram(stream)
 			if err != nil {

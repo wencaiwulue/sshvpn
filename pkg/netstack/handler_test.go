@@ -88,6 +88,57 @@ func TestHandleUDPStreamProxiesDatagrams(t *testing.T) {
 	if string(got) != "udp echo" {
 		t.Errorf("got %q", got)
 	}
+	// unblock/terminate the handler goroutine: closing the stream side must
+	// tear the flow down (stream->udp reader errors, UDP socket closed)
+	_ = a.Close()
+}
+
+func TestHandleUDPStreamTerminatesWhenStreamCloses(t *testing.T) {
+	// fake UDP target that never responds (idle flow)
+	target, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	targetAddr := target.LocalAddr().(*net.UDPAddr)
+
+	a, b := net.Pipe()
+	id := testID("127.0.0.1", uint16(targetAddr.Port))
+	done := make(chan struct{})
+	go func() {
+		HandleUDPStream(b, id)
+		close(done)
+	}()
+
+	// client closes the tunnel stream while the UDP target is idle
+	_ = a.Close()
+
+	select {
+	case <-done:
+		// handler returned: goroutine and UDP socket released
+	case <-time.After(3 * time.Second):
+		t.Fatal("HandleUDPStream did not return after stream close (goroutine/socket leak)")
+	}
+}
+
+func TestHandleTCPStreamUnreachableTargetClosesStream(t *testing.T) {
+	// grab a port that is (almost certainly) unbound
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := uint16(l.Addr().(*net.TCPAddr).Port)
+	l.Close()
+
+	a, b := net.Pipe()
+	go HandleStream(b) // reads header, dial fails, must close the stream
+
+	_ = WriteProxyInfo(a, ProtoTCP, testID("127.0.0.1", port))
+	_ = a.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := a.Read(make([]byte, 1)); err == nil {
+		t.Error("expected stream close after unreachable TCP target")
+	}
+	_ = a.Close()
 }
 
 func TestHandleStreamDispatches(t *testing.T) {
