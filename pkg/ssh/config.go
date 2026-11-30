@@ -10,10 +10,11 @@ type SshConfig struct {
 	Keyfile     string `yaml:"keyfile"`
 	Jump        string `yaml:"jump"`
 	ConfigAlias string `yaml:"config-alias"`
-	// GSSAPI
-	GSSAPIKeytabConf string `yaml:"gssapi-keytab-conf"`
+	// GSSAPI (yaml keys match the CLI flag names --gssapi-keytab /
+	// --gssapi-password / --gssapi-cache)
+	GSSAPIKeytabConf string `yaml:"gssapi-keytab"`
 	GSSAPIPassword   string `yaml:"gssapi-password"`
-	GSSAPICacheFile  string `yaml:"gssapi-cache-file"`
+	GSSAPICacheFile  string `yaml:"gssapi-cache"`
 }
 
 // IsEmpty reports whether the SSH config has no address, alias, or jump host configured.

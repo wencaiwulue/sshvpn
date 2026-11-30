@@ -50,21 +50,31 @@ func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer) func(stack.Transport
 // answers and pin routes).
 func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, onAnswer func(data []byte)) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
 	return udp.NewForwarder(s, func(request *udp.ForwarderRequest) {
-		id := request.ID()
-		w := &waiter.Queue{}
-		endpoint, terr := request.CreateEndpoint(w)
-		if terr != nil {
-			log.Debugf("[TUN-UDP] create endpoint: %v", terr)
-			return
-		}
-		conn := gonet.NewUDPConn(s, w, endpoint)
-		remote, err := dialRemote(context.Background(), "udp", r, d, ProtoUDP, id)
-		if err != nil {
-			log.Debugf("[TUN-UDP] dial %s: %v", Target(id), err)
-			_ = conn.Close()
-			return
-		}
-		go serveUDPConn(conn, remote, onAnswer)
+		// gVisor's udp.Forwarder invokes this handler SYNCHRONOUSLY on the
+		// TUN->dispatcher goroutine (unlike tcp.NewForwarder, which runs its
+		// handler in a dedicated goroutine), so a blocking dialRemote below
+		// (yamux SYN semaphore, slow stream write) would stall delivery of
+		// ALL packets, including TCP. Handle each flow on its own goroutine.
+		// request is self-contained (stack, id, and an IncRef'd packet
+		// buffer), so it is safe to use asynchronously; every variable the
+		// closure captures is per-request.
+		go func() {
+			id := request.ID()
+			w := &waiter.Queue{}
+			endpoint, terr := request.CreateEndpoint(w)
+			if terr != nil {
+				log.Debugf("[TUN-UDP] create endpoint: %v", terr)
+				return
+			}
+			conn := gonet.NewUDPConn(s, w, endpoint)
+			remote, err := dialRemote(context.Background(), "udp", r, d, ProtoUDP, id)
+			if err != nil {
+				log.Debugf("[TUN-UDP] dial %s: %v", Target(id), err)
+				_ = conn.Close()
+				return
+			}
+			serveUDPConn(conn, remote, onAnswer)
+		}()
 	}).HandlePacket
 }
 
@@ -96,6 +106,14 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 	defer conn.Close()
 	defer remote.Close()
 	go func() {
+		// Closing the remote socket on exit unblocks the remote.Read below
+		// when the app closes the flow while the remote side is idle: a
+		// direct *net.UDPConn has no deadline and its Read only errors once
+		// the socket is closed — by this defer. The function-level deferred
+		// Close then double-closes harmlessly (net.UDPConn.Close is safe to
+		// call twice; the second call just returns net.ErrClosed). Mirror of
+		// the task-6 fix in handler.go.
+		defer remote.Close()
 		buf := make([]byte, MaxDatagram)
 		for {
 			n, err := conn.Read(buf)
