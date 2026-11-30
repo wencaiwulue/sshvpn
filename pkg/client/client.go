@@ -94,9 +94,11 @@ func Connect(ctx context.Context, cfg *config.ClientConfig) error {
 	if err != nil {
 		return err
 	}
-	// Close the stack on exit: teardown removes the NIC, which closes the
-	// link endpoint and reaps the UDP forwarder's flow endpoints (their
-	// sockets are closed with the stack's transport endpoints).
+	// Close the stack on exit. Stack.Close aborts the transport endpoints,
+	// which completes the forwarder handlers and closes the sockets they
+	// dialed for each flow; it does NOT remove the NIC or close the link
+	// endpoint. The TUN device itself is closed by the listener/tunConn
+	// defers above.
 	defer s.Close()
 	onAnswer := newDNSAnswerRouter(device.Name)
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, netstack.TCPForwarder(s, router, dialer))
