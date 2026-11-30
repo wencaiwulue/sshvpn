@@ -24,7 +24,7 @@ func RunWithElevated() {
 		// Buffered so signal.Notify never blocks dropping into it (see
 		// signal.Notify docs: "package signal will not block").
 		signals := make(chan os.Signal, 1)
-		signal.Notify(signals, os.Interrupt, os.Kill, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGKILL, syscall.SIGSTOP)
+		signal.Notify(signals, os.Interrupt, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
 		<-signals
 	}()
 	err := cmd.Run()

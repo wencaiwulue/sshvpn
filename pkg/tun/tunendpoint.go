@@ -180,7 +180,6 @@ func (e *tunEndpoint) IsAttached() bool {
 // Wait will not block if the endpoint hasn't started any goroutines
 // yet, even if it might later.
 func (e *tunEndpoint) Wait() {
-	return
 }
 
 // ARPHardwareType returns the ARPHRD_TYPE of the link endpoint.
@@ -193,7 +192,6 @@ func (e *tunEndpoint) ARPHardwareType() header.ARPHardwareType {
 
 // AddHeader adds a link layer header to the packet if required.
 func (e *tunEndpoint) AddHeader(pkt *stack.PacketBuffer) {
-	return
 }
 
 // ParseHeader parses the link layer header of the packet. The endpoint adds

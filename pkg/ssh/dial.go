@@ -22,7 +22,7 @@ const (
 func DialSshRemote(ctx context.Context, conf *SshConfig, stopChan <-chan struct{}) (client *gossh.Client, err error) {
 	defer func() {
 		if err != nil && client != nil {
-			client.Close()
+			_ = client.Close()
 		}
 	}()
 
@@ -68,10 +68,10 @@ func JumpTo(ctx context.Context, bClient *gossh.Client, to SshConfig, stopChan <
 	defer func() {
 		if err != nil {
 			if client != nil {
-				client.Close()
+				_ = client.Close()
 			}
 			if conn != nil {
-				conn.Close()
+				_ = conn.Close()
 			}
 		}
 	}()
@@ -185,10 +185,10 @@ func (conf SshConfig) Dial(ctx context.Context, stopChan <-chan struct{}) (clien
 	defer func() {
 		if err != nil {
 			if conn != nil {
-				conn.Close()
+				_ = conn.Close()
 			}
 			if client != nil {
-				client.Close()
+				_ = client.Close()
 			}
 		}
 	}()

@@ -14,11 +14,11 @@ import (
 // ClientConfig is the client-side configuration. YAML fields map 1:1 to CLI flags.
 type ClientConfig struct {
 	SSH       ssh.SshConfig `yaml:"ssh"`
-	Mode      string        `yaml:"mode"`      // global | pac
-	PAC       string        `yaml:"pac"`       // local path or http(s) URL
-	Stack     string        `yaml:"stack"`     // ipv4 | ipv6 | dual
+	Mode      string        `yaml:"mode"`  // global | pac
+	PAC       string        `yaml:"pac"`   // local path or http(s) URL
+	Stack     string        `yaml:"stack"` // ipv4 | ipv6 | dual
 	ExtraCIDR []string      `yaml:"extra-cidr"`
-	Port      int           `yaml:"port"`      // server loopback port
+	Port      int           `yaml:"port"` // server loopback port
 	LogLevel  string        `yaml:"log-level"`
 }
 

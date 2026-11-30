@@ -32,8 +32,8 @@ func NewTunnelCommand() *cobra.Command {
 		Long: `
       connect to remote network.
       `,
-		Run: func(cmd *cobra.Command, args []string) {
-			cmd.Help()
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
 		},
 	}
 }

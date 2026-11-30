@@ -74,3 +74,19 @@ sshvpn-linux-386:
 	CGO_ENABLED=0 GOOS=linux GOARCH=386 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
 	chmod +x $(OUTPUT_DIR)/sshvpn
 # ---------linux-----------
+# ---------e2e-----------
+# Architecture of the docker engine the containers will run on (amd64 in CI,
+# arm64 on Apple Silicon Docker Desktop). The server binary mounted into the
+# container must match it.
+DOCKER_GOARCH := $(shell docker version --format '{{.Server.Arch}}' 2>/dev/null)
+
+.PHONY: test-e2e
+test-e2e:
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) go build -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
+	cd e2e && docker compose up -d --build
+	go test -tags e2e -v ./e2e/ -count=1; rc=$$?; cd e2e && docker compose down -v; exit $$rc
+
+.PHONY: smoke-test
+smoke-test:
+	./e2e/smoke.sh
+# ---------e2e-----------

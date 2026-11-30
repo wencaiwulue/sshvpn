@@ -37,7 +37,7 @@ func CmdServer() *cobra.Command {
 			defer cancel()
 			go func() {
 				signals := make(chan os.Signal, 1)
-				signal.Notify(signals, os.Kill, os.Interrupt)
+				signal.Notify(signals, os.Interrupt)
 				<-signals
 				cancel()
 			}()

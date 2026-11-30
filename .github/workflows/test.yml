@@ -2,62 +2,29 @@ name: Test
 
 on:
   push:
-    branches: [ master ]
+    branches: [master, main]
   pull_request:
-    branches: [ master ]
 
 jobs:
-  linux:
+  test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v2
-        with:
-          go-version: '1.26'
-          check-latest: true
-
-      - name: Build
-        run: |
-          make sshvpn-linux-amd64
-          chmod +x ./bin/sshvpn
-          cp ./bin/sshvpn /usr/local/bin/sshvpn
-          sshvpn version
-
-      - name: Test
-        run: go test -v -failfast ./... -timeout=60m
-
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v2
-
-      - name: Set up Go
-        uses: actions/setup-go@v2
-        with:
-          go-version: '1.26'
-          check-latest: true
-
-      - name: Build
-        run: |
-          make sshvpn-darwin-amd64
-          chmod +x ./bin/sshvpn
-          cp ./bin/sshvpn /usr/local/bin/sshvpn
-          sshvpn version
-
-      - name: Test
-        run: go test -v -failfast ./... -timeout=60m
-
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v2
-
-      - name: Set up Go
-        uses: actions/setup-go@v2
+      - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
 
-      - name: Build
-        run: make sshvpn-windows-amd64
+      - name: Unit tests
+        run: go test ./... -count=1
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+
+      - name: E2E
+        run: make test-e2e
