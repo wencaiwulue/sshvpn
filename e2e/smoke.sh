@@ -3,21 +3,21 @@
 # the tunnel. Needs root (TUN device + routes) and a real SSH server.
 #
 # Usage:
-#   SSHVPN_SSH_ADDR=user@host:22 SSHVPN_SSH_PASSWORD=xxx ./e2e/smoke.sh
+#   SSHIP_SSH_ADDR=user@host:22 SSHIP_SSH_PASSWORD=xxx ./e2e/smoke.sh
 # or:
-#   SSHVPN_SSH_ADDR=user@host:22 SSHVPN_SSH_KEYFILE=~/.ssh/id_rsa ./e2e/smoke.sh
+#   SSHIP_SSH_ADDR=user@host:22 SSHIP_SSH_KEYFILE=~/.ssh/id_rsa ./e2e/smoke.sh
 set -e
 # pipefail is not POSIX, but bash/zsh/ksh support it; enable when we can.
 if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi
-: "${SSHVPN_SSH_ADDR:?set SSHVPN_SSH_ADDR=user@host:22}"
-SSHVPN_SSH_PASSWORD="${SSHVPN_SSH_PASSWORD:-}"
-SSHVPN_SSH_KEYFILE="${SSHVPN_SSH_KEYFILE:-}"
+: "${SSHIP_SSH_ADDR:?set SSHIP_SSH_ADDR=user@host:22}"
+SSHIP_SSH_PASSWORD="${SSHIP_SSH_PASSWORD:-}"
+SSHIP_SSH_KEYFILE="${SSHIP_SSH_KEYFILE:-}"
 # Egress-IP endpoint used to prove the tunnel is the actual egress route.
 # Overridable if the default is unreachable from the test box.
-EGRESS_URL="${SSHVPN_EGRESS_URL:-https://api.ipify.org}"
+EGRESS_URL="${SSHIP_EGRESS_URL:-https://api.ipify.org}"
 
 # split user@host:22 into --ssh-username and --ssh-addr (host:port)
-addr="$SSHVPN_SSH_ADDR"
+addr="$SSHIP_SSH_ADDR"
 user=""
 case "$addr" in
 *@*) user="${addr%%@*}"; addr="${addr#*@}" ;;
@@ -31,13 +31,13 @@ before=$(curl -sS -m 15 "$EGRESS_URL") || {
 }
 echo "egress IP before tunnel: $before"
 
-go build -o bin/sshvpn ./cmd/sshvpn
+go build -o bin/sship ./cmd/sship
 args="--ssh-addr $addr"
 [ -n "$user" ] && args="$args --ssh-username $user"
-[ -n "$SSHVPN_SSH_PASSWORD" ] && args="$args --ssh-password $SSHVPN_SSH_PASSWORD"
-[ -n "$SSHVPN_SSH_KEYFILE" ] && args="$args --ssh-keyfile $SSHVPN_SSH_KEYFILE"
+[ -n "$SSHIP_SSH_PASSWORD" ] && args="$args --ssh-password $SSHIP_SSH_PASSWORD"
+[ -n "$SSHIP_SSH_KEYFILE" ] && args="$args --ssh-keyfile $SSHIP_SSH_KEYFILE"
 
-sudo ./bin/sshvpn client $args &
+sudo ./bin/sship client $args &
 CLIENT_PID=$!
 trap 'sudo kill "$CLIENT_PID" 2>/dev/null || true' EXIT
 sleep 5
@@ -47,7 +47,7 @@ sleep 5
 # nothing. Try both plain kill (works when $! is our own sudo wrapper) and
 # sudo kill (in case the pid we hold is a root-owned process).
 if ! kill -0 "$CLIENT_PID" 2>/dev/null && ! sudo kill -0 "$CLIENT_PID" 2>/dev/null; then
-    echo "ERROR: sshvpn client exited early (bad credentials, SSH unreachable, or TUN open failure?)" >&2
+    echo "ERROR: sship client exited early (bad credentials, SSH unreachable, or TUN open failure?)" >&2
     exit 1
 fi
 # traffic must flow and DNS must resolve via the tunnel

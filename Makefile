@@ -5,11 +5,11 @@ BRANCH := $(shell git rev-parse --abbrev-ref HEAD)
 
 GOOS := $(shell go env GOHOSTOS)
 GOARCH := $(shell go env GOHOSTARCH)
-TARGET := sshvpn-${GOOS}-${GOARCH}
+TARGET := sship-${GOOS}-${GOARCH}
 OS_ARCH := ${GOOS}/${GOARCH}
 
-BASE := github.com/wencaiwulue/sshvpn
-FOLDER := ${BASE}/cmd/sshvpn
+BASE := github.com/wencaiwulue/sship
+FOLDER := ${BASE}/cmd/sship
 BUILD_DIR := ./build
 OUTPUT_DIR := ./bin
 
@@ -26,53 +26,53 @@ GO111MODULE=on
 GOPROXY=https://goproxy.cn,direct
 
 .PHONY: all
-all: sshvpn-all
+all: sship-all
 
-.PHONY: sshvpn-all
-sshvpn-all: sshvpn-darwin-amd64 sshvpn-darwin-arm64 \
-sshvpn-windows-amd64 sshvpn-windows-386 sshvpn-windows-arm64 \
-sshvpn-linux-amd64 sshvpn-linux-386 sshvpn-linux-arm64
+.PHONY: sship-all
+sship-all: sship-darwin-amd64 sship-darwin-arm64 \
+sship-windows-amd64 sship-windows-386 sship-windows-arm64 \
+sship-linux-amd64 sship-linux-386 sship-linux-arm64
 
-.PHONY: sshvpn
-sshvpn:
+.PHONY: sship
+sship:
 	make $(TARGET)
 
 # ---------darwin-----------
-.PHONY: sshvpn-darwin-amd64
-sshvpn-darwin-amd64:
-	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
-	chmod +x $(OUTPUT_DIR)/sshvpn
-.PHONY: sshvpn-darwin-arm64
-sshvpn-darwin-arm64:
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
-	chmod +x $(OUTPUT_DIR)/sshvpn
+.PHONY: sship-darwin-amd64
+sship-darwin-amd64:
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship ${FOLDER}
+	chmod +x $(OUTPUT_DIR)/sship
+.PHONY: sship-darwin-arm64
+sship-darwin-arm64:
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship ${FOLDER}
+	chmod +x $(OUTPUT_DIR)/sship
 # ---------darwin-----------
 
 # ---------windows-----------
-.PHONY: sshvpn-windows-amd64
-sshvpn-windows-amd64:
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn.exe ${FOLDER}
-.PHONY: sshvpn-windows-arm64
-sshvpn-windows-arm64:
-	CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn.exe ${FOLDER}
-.PHONY: sshvpn-windows-386
-sshvpn-windows-386:
-	CGO_ENABLED=0 GOOS=windows GOARCH=386 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn.exe ${FOLDER}
+.PHONY: sship-windows-amd64
+sship-windows-amd64:
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship.exe ${FOLDER}
+.PHONY: sship-windows-arm64
+sship-windows-arm64:
+	CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship.exe ${FOLDER}
+.PHONY: sship-windows-386
+sship-windows-386:
+	CGO_ENABLED=0 GOOS=windows GOARCH=386 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship.exe ${FOLDER}
 # ---------windows-----------
 
 # ---------linux-----------
-.PHONY: sshvpn-linux-amd64
-sshvpn-linux-amd64:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
-	chmod +x $(OUTPUT_DIR)/sshvpn
-.PHONY: sshvpn-linux-arm64
-sshvpn-linux-arm64:
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
-	chmod +x $(OUTPUT_DIR)/sshvpn
-.PHONY: sshvpn-linux-386
-sshvpn-linux-386:
-	CGO_ENABLED=0 GOOS=linux GOARCH=386 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
-	chmod +x $(OUTPUT_DIR)/sshvpn
+.PHONY: sship-linux-amd64
+sship-linux-amd64:
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship ${FOLDER}
+	chmod +x $(OUTPUT_DIR)/sship
+.PHONY: sship-linux-arm64
+sship-linux-arm64:
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship ${FOLDER}
+	chmod +x $(OUTPUT_DIR)/sship
+.PHONY: sship-linux-386
+sship-linux-386:
+	CGO_ENABLED=0 GOOS=linux GOARCH=386 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship ${FOLDER}
+	chmod +x $(OUTPUT_DIR)/sship
 # ---------linux-----------
 # ---------e2e-----------
 # Architecture of the docker engine the containers will run on (amd64 in CI,
@@ -86,7 +86,7 @@ test-e2e:
 		echo "error: docker daemon not reachable; needed for test-e2e (could not detect engine arch via 'docker version')" >&2; \
 		exit 1; \
 	fi
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) go build -o $(OUTPUT_DIR)/sshvpn ${FOLDER}
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) go build -o $(OUTPUT_DIR)/sship ${FOLDER}
 	cd e2e && docker compose up -d --build
 	go test -tags e2e -v ./e2e/ -count=1; rc=$$?; cd e2e && docker compose down -v; exit $$rc
 

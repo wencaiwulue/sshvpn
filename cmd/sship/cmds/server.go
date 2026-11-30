@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wencaiwulue/sshvpn/pkg/config"
-	"github.com/wencaiwulue/sshvpn/pkg/server"
+	"github.com/wencaiwulue/sship/pkg/config"
+	"github.com/wencaiwulue/sship/pkg/server"
 )
 
 func CmdServer() *cobra.Command {
@@ -17,8 +17,8 @@ func CmdServer() *cobra.Command {
 	var configPath string
 	cmd := &cobra.Command{
 		Use:   "server",
-		Short: "run sshvpn server on the remote host",
-		Long:  `run sshvpn server on the remote host`,
+		Short: "run sship server on the remote host",
+		Long:  `run sship server on the remote host`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg := config.DefaultServerConfig()
 			if configPath != "" {
@@ -39,7 +39,7 @@ func CmdServer() *cobra.Command {
 			go func() {
 				signals := make(chan os.Signal, 1)
 				// SIGTERM: systemd's default stop signal. Handle it so
-				// `systemctl stop sshvpn-server` shuts down gracefully (the
+				// `systemctl stop sship-server` shuts down gracefully (the
 				// server owns no host state, but systemd unit users expect a
 				// clean stop rather than an immediate runtime kill).
 				signal.Notify(signals, os.Interrupt, syscall.SIGTERM)

@@ -1,14 +1,14 @@
-# SSHVPN 架构
+# SSHIP 架构
 
-SSHVPN 是基于 SSH 隧道 + gVisor 用户态网络栈的 VPN。
+SSHIP 是基于 SSH 隧道 + gVisor 用户态网络栈的 VPN。
 客户端在用户态终结 TCP/UDP，服务端作为出口；两者之间的传输是承载在 SSH
 连接之上的单条多路复用通道。
 
 ## 包结构
 
 ```
-sshvpn/
-├── cmd/sshvpn/              # CLI 入口
+sship/
+├── cmd/sship/              # CLI 入口
 │   ├── main.go
 │   └── cmds/                # client/server/version 命令，仅 flag 绑定
 ├── pkg/
@@ -29,7 +29,7 @@ sshvpn/
 
 ### 全局模式（基础路径）
 
-客户端通过 sshd 打通一条到 sshvpn server 进程的数据通道：
+客户端通过 sshd 打通一条到 sship server 进程的数据通道：
 
 ```
 SSH 连上后，客户端 ssh.Client.Dial("tcp", "127.0.0.1:56788")

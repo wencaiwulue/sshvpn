@@ -1,4 +1,4 @@
-// Package ssh provides SSH client functionality for sshvpn.
+// Package ssh provides SSH client functionality for sship.
 //
 // Features:
 //   - Multi-hop jump host chains (ProxyJump alias recursion with cycle detection)

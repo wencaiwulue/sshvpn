@@ -1,10 +1,10 @@
 [Unit]
-Description=SSHVPN Client
+Description=SSHIP Client
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/sshvpn client --config /etc/sshvpn/client.yaml
+ExecStart=/usr/local/bin/sship client --config /etc/sship/client.yaml
 Restart=on-failure
 RestartSec=3
 AmbientCapabilities=CAP_NET_ADMIN

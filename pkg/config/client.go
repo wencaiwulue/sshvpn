@@ -8,7 +8,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 
-	"github.com/wencaiwulue/sshvpn/pkg/ssh"
+	"github.com/wencaiwulue/sship/pkg/ssh"
 )
 
 // ClientConfig is the client-side configuration. YAML fields map 1:1 to CLI flags.

@@ -1,4 +1,4 @@
-module github.com/wencaiwulue/sshvpn
+module github.com/wencaiwulue/sship
 
 go 1.26.3
 

@@ -11,7 +11,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"golang.zx2c4.com/wireguard/tun"
 
-	"github.com/wencaiwulue/sshvpn/pkg/config"
+	"github.com/wencaiwulue/sship/pkg/config"
 )
 
 // createTun creates the TUN device and configures it (mtu, addresses, up,

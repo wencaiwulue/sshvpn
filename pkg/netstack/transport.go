@@ -12,7 +12,7 @@ import (
 // keepAliveInterval detects dead SSH tunnels.
 const keepAliveInterval = 15 * time.Second
 
-// DialTunnel dials the sshvpn server's loopback listener through an
+// DialTunnel dials the sship server's loopback listener through an
 // established SSH connection (one direct-tcpip channel) and wraps it in a
 // yamux client session.
 func DialTunnel(client *gossh.Client, addr string) (*yamux.Session, error) {

@@ -8,11 +8,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wencaiwulue/sshvpn/pkg/client"
-	"github.com/wencaiwulue/sshvpn/pkg/config"
-	"github.com/wencaiwulue/sshvpn/pkg/driver"
-	"github.com/wencaiwulue/sshvpn/pkg/ssh"
-	"github.com/wencaiwulue/sshvpn/pkg/util"
+	"github.com/wencaiwulue/sship/pkg/client"
+	"github.com/wencaiwulue/sship/pkg/config"
+	"github.com/wencaiwulue/sship/pkg/driver"
+	"github.com/wencaiwulue/sship/pkg/ssh"
+	"github.com/wencaiwulue/sship/pkg/util"
 )
 
 func CmdClient() *cobra.Command {
@@ -93,7 +93,7 @@ func CmdClient() *cobra.Command {
 			go func() {
 				signals := make(chan os.Signal, 1)
 				// SIGTERM must be handled so `systemctl stop/restart
-				// sshvpn-client` runs the deferred cleanup chain (TUN, routes,
+				// sship-client` runs the deferred cleanup chain (TUN, routes,
 				// resolv.conf restore). Without a SIGTERM handler the Go
 				// runtime terminates the process immediately and skips every
 				// defer, leaving /etc/resolv.conf pointing at the dead tunnel.
@@ -111,7 +111,7 @@ func CmdClient() *cobra.Command {
 	cmd.Flags().StringVar(&pacPath, "pac", "", "PAC file path or URL (mode=pac)")
 	cmd.Flags().StringVar(&stack, "stack", string(config.DualStack), "network stack: ipv4|ipv6|dual")
 	cmd.Flags().StringArrayVar(&extraCIDR, "extra-cidr", []string{}, "extra CIDRs to route via VPN, eg --extra-cidr 192.168.0.0/24")
-	cmd.Flags().IntVar(&port, "port", config.DefaultPort, "sshvpn server port on the remote host")
+	cmd.Flags().IntVar(&port, "port", config.DefaultPort, "sship server port on the remote host")
 	addSshFlags(cmd, &sshConf)
 	return cmd
 }

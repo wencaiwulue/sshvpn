@@ -6,7 +6,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	"github.com/wencaiwulue/sshvpn/pkg/netstack"
+	"github.com/wencaiwulue/sship/pkg/netstack"
 )
 
 // Serve listens on listenAddr (loopback by default) and serves one yamux
@@ -17,7 +17,7 @@ func Serve(ctx context.Context, listenAddr string) error {
 		return err
 	}
 	defer ln.Close()
-	log.Infof("sshvpn server listening on %s", listenAddr)
+	log.Infof("sship server listening on %s", listenAddr)
 
 	go func() {
 		<-ctx.Done()
