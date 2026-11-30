@@ -210,10 +210,12 @@ sudo systemctl enable --now sshvpn-client
 `/etc/sshvpn/*.yaml`（从 [examples/](/examples) 复制）。两个 unit 均为
 `Restart=on-failure`，client 在非零码退出前会清理 TUN/路由/DNS，重启是安全的。
 
-Linux 上 client 会改写 `/etc/resolv.conf`，把 DNS 指向隧道 —— 这是有意为之；
-client unit 用 `ReadWritePaths=/etc/resolv.conf` 在整体只读的
-`ProtectSystem=strict` 加固中单独放行该文件。server 配置由 `DynamicUser`
-读取，因此 `/etc/sshvpn/server.yaml` 需保持 root 所有、其他用户可读（`0644`）。
+Linux 上 client 会改写 `/etc/resolv.conf`，把 DNS 指向隧道 —— 这是有意为之。
+改写采用原子方式（在 `/etc` 下写临时文件再 rename），因此 client unit 放行的
+是整个 `/etc` 目录（`ReadWritePaths=/etc`），而不是单个文件；在
+`ProtectSystem=strict` + `ProtectHome` 加固下其余路径仍然只读。server 配置由
+`DynamicUser` 读取，因此 `/etc/sshvpn/server.yaml` 需保持 root 所有、其他用户
+可读（`0644`）。
 
 ## 开发与测试
 

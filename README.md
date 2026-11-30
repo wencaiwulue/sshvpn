@@ -105,7 +105,7 @@ log-level: info
 `examples/server.yaml`:
 
 ```yaml
-listen-addr: 127.0.0.1:56788  # loopback only, reachable via sshd forwarding
+listen-addr: 127.0.0.1:56788  # 只监听环回，经由 sshd 认证的转发连接可达
 log-level: info
 ```
 
@@ -218,10 +218,12 @@ The templates expect the binary at `/usr/local/bin/sshvpn` and the config at
 non-zero, so restarts are safe.
 
 On Linux the client rewrites `/etc/resolv.conf` to point DNS through the
-tunnel — this is by design, and the client unit's `ReadWritePaths=/etc/resolv.conf`
-carves out exactly that file from the otherwise read-only `ProtectSystem=strict`
-hardening. The server config is read by a `DynamicUser`, so keep
-`/etc/sshvpn/server.yaml` root-owned and world readable (`0644`).
+tunnel — this is by design. The rewrite is atomic (temp file in `/etc` +
+rename), so the client unit grants write access to the whole `/etc` directory
+(`ReadWritePaths=/etc`) rather than the single file; everything else stays
+read-only under `ProtectSystem=strict` + `ProtectHome`. The server config is
+read by a `DynamicUser`, so keep `/etc/sshvpn/server.yaml` root-owned and world
+readable (`0644`).
 
 ## Development and testing
 

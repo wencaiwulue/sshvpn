@@ -10,7 +10,11 @@ RestartSec=3
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
 ProtectSystem=strict
-ReadWritePaths=/etc/resolv.conf
+# The client rewrites /etc/resolv.conf atomically (temp file in /etc + rename),
+# so the /etc directory itself must be writable; a per-file grant on
+# /etc/resolv.conf is not enough. /usr, /boot, and home stay read-only
+# (ProtectSystem=strict + ProtectHome).
+ReadWritePaths=/etc
 ProtectHome=read-only
 
 [Install]
