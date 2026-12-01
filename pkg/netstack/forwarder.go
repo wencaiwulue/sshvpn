@@ -21,8 +21,20 @@ type Router interface {
 // WriteProxyInfo.
 type TunnelDialer func(ctx context.Context) (net.Conn, error)
 
-// TCPForwarder returns the gVisor TCP transport handler for stack s.
-func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
+// DirectDialer dials a flow target locally (PAC DIRECT path). nil means
+// "use the default net.DialTimeout". The engine injects a
+// VPN-protecting dialer on Android so direct flows bypass the VPN.
+type DirectDialer func(network, addr string) (net.Conn, error)
+
+// defaultDirectDial is the DirectDialer used when dd is nil: today's
+// net.DialTimeout behavior.
+func defaultDirectDial(network, addr string) (net.Conn, error) {
+	return net.DialTimeout(network, addr, dialTimeout)
+}
+
+// TCPForwarder returns the gVisor TCP transport handler for stack s. A nil
+// dd keeps the default local dialing (net.DialTimeout).
+func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
 	return tcp.NewForwarder(s, 0, 100000, func(request *tcp.ForwarderRequest) {
 		defer request.Complete(false)
 		id := request.ID()
@@ -35,7 +47,7 @@ func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer) func(stack.Transport
 			return
 		}
 		conn := gonet.NewTCPConn(w, endpoint)
-		remote, err := dialRemote(context.Background(), "tcp", r, d, ProtoTCP, id)
+		remote, err := dialRemote(context.Background(), "tcp", r, d, dd, ProtoTCP, id)
 		if err != nil {
 			log.Debugf("[TUN-TCP] dial %s: %v", target, err)
 			_ = conn.Close()
@@ -47,8 +59,9 @@ func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer) func(stack.Transport
 
 // UDPForwarder returns the gVisor UDP transport handler. onAnswer is called
 // for every datagram returning from the remote side (used to sniff DNS
-// answers and pin routes).
-func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, onAnswer func(data []byte)) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
+// answers and pin routes). A nil dd keeps the default local dialing
+// (net.DialTimeout).
+func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onAnswer func(data []byte)) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
 	return udp.NewForwarder(s, func(request *udp.ForwarderRequest) bool {
 		// gVisor's udp.Forwarder invokes this handler SYNCHRONOUSLY on the
 		// TUN->dispatcher goroutine (unlike tcp.NewForwarder, which runs its
@@ -68,7 +81,7 @@ func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, onAnswer func(data [
 		}
 		go func() {
 			conn := gonet.NewUDPConn(w, endpoint)
-			remote, err := dialRemote(context.Background(), "udp", r, d, ProtoUDP, id)
+			remote, err := dialRemote(context.Background(), "udp", r, d, dd, ProtoUDP, id)
 			if err != nil {
 				log.Debugf("[TUN-UDP] dial %s: %v", Target(id), err)
 				_ = conn.Close()
@@ -81,15 +94,19 @@ func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, onAnswer func(data [
 }
 
 // dialRemote consults the router, then dials either locally (direct) or via
-// the tunnel (writing the stream header).
-func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, proto byte, id stack.TransportEndpointID) (net.Conn, error) {
+// the tunnel (writing the stream header). A nil dd falls back to
+// defaultDirectDial.
+func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, dd DirectDialer, proto byte, id stack.TransportEndpointID) (net.Conn, error) {
 	direct, err := r.Route(Target(id))
 	if err != nil {
 		log.Warnf("route %s: %v, tunneling", Target(id), err)
 		direct = false
 	}
 	if direct {
-		return net.DialTimeout(network, Target(id), dialTimeout)
+		if dd == nil {
+			dd = defaultDirectDial
+		}
+		return dd(network, Target(id))
 	}
 	remote, err := d(ctx)
 	if err != nil {

@@ -101,8 +101,10 @@ func Connect(ctx context.Context, cfg *config.ClientConfig) error {
 	// defers above.
 	defer s.Close()
 	onAnswer := newDNSAnswerRouter(device.Name)
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, netstack.TCPForwarder(s, router, dialer))
-	s.SetTransportProtocolHandler(udp.ProtocolNumber, netstack.UDPForwarder(s, router, dialer, onAnswer))
+	// nil DirectDialer: the CLI keeps the default local dialing
+	// (net.DialTimeout); the Android engine injects a protected dialer.
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, netstack.TCPForwarder(s, router, dialer, nil))
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, netstack.UDPForwarder(s, router, dialer, nil, onAnswer))
 	go s.Wait()
 
 	log.Infof("sship is up, press ctrl-c to stop")
