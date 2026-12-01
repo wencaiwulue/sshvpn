@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/wencaiwulue/sship/pkg/engine"
@@ -122,7 +123,25 @@ func (e *Engine) Prepare(cfg *MobileConfig, p SocketProtector) (string, error) {
 		e.eng.Close()
 		return "", err
 	}
-	return strings.Join(e.eng.DnsServers(), ","), nil
+	return androidDNSServers(e.eng.DnsServers())
+}
+
+// androidDNSServers filters addresses that would resolve on the phone itself
+// rather than on the SSH server. Keep this at the mobile boundary: the CLI's
+// DnsServers and resolv.conf behavior must remain byte-unchanged.
+func androidDNSServers(servers []string) (string, error) {
+	usable := make([]string, 0, len(servers))
+	for _, server := range servers {
+		server = strings.TrimSpace(server)
+		if ip := net.ParseIP(server); ip != nil && ip.IsLoopback() {
+			continue
+		}
+		usable = append(usable, server)
+	}
+	if len(usable) == 0 {
+		return "", errors.New("remote DNS is loopback-only (e.g. systemd-resolved 127.0.0.53); configure a real upstream resolver on the server")
+	}
+	return strings.Join(usable, ","), nil
 }
 
 // newFileConn is a test seam for proving Start's exactly-one-close contract

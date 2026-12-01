@@ -73,6 +73,35 @@ func (c *closeCountingConn) Close() error {
 
 // TestPrepareNilConfig: the pointer parameter is reachable from Java as a
 // null reference — it must fail cleanly, not panic (and must not dial).
+func TestAndroidDNSServers(t *testing.T) {
+	tests := []struct {
+		name    string
+		servers []string
+		want    string
+		wantErr bool
+	}{
+		{name: "IPv4 loopback only", servers: []string{"127.0.0.53"}, wantErr: true},
+		{name: "IPv6 loopback only", servers: []string{"::1"}, wantErr: true},
+		{name: "entire IPv4 loopback range", servers: []string{"127.1.2.3"}, wantErr: true},
+		{name: "mixed keeps upstream", servers: []string{"127.0.0.53", "8.8.8.8"}, want: "8.8.8.8"},
+		{name: "empty after filtering", servers: []string{"127.0.0.1", "::1"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := androidDNSServers(tt.servers)
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "configure a real upstream resolver on the server") {
+					t.Fatalf("expected actionable loopback-only error, got dns=%q err=%v", got, err)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("androidDNSServers() = %q, %v; want %q, nil", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestPrepareNilConfig(t *testing.T) {
 	e := NewEngine()
 	if _, err := e.Prepare(nil, nil); err == nil {
