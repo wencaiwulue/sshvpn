@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +32,7 @@ import dev.sship.app.ProfilesStore
 import dev.sship.app.VpnController
 import dev.sship.app.VpnState
 import kotlinx.coroutines.delay
+import org.json.JSONObject
 
 @Composable
 fun ConnectScreen() {
@@ -41,13 +43,18 @@ fun ConnectScreen() {
     // ProfilesStore.load owns any first-profile fallback. Do not conceal a
     // missing selection with a second, potentially disagreeing policy here.
     val current = profiles.firstOrNull { it.id == currentId }
-    var pendingProfile by remember { mutableStateOf<Profile?>(null) }
+    // Activity-result delivery can outlive this composition. Persist the exact
+    // requested profile so RESULT_OK still connects after activity recreation.
+    var pendingProfileJson by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingProfile = pendingProfileJson?.let { json ->
+        runCatching { Profile.fromJson(JSONObject(json)) }.getOrNull()
+    }
 
     val consentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         val approved = pendingProfile
-        pendingProfile = null
+        pendingProfileJson = null
         if (result.resultCode == Activity.RESULT_OK && approved != null) {
             VpnController.connect(context, approved)
         }
@@ -60,7 +67,7 @@ fun ConnectScreen() {
             VpnController.connect(context, profile)
         } else {
             // Keep the exact requested profile until Android returns a result.
-            pendingProfile = profile
+            pendingProfileJson = profile.toJson().toString()
             consentLauncher.launch(consentIntent)
         }
     }

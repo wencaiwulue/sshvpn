@@ -69,6 +69,14 @@ private val EditorIntentStateSaver = Saver<MutableState<EditorIntent?>, String>(
     },
 )
 
+// Only files imported by this editor session are disposable on Cancel. A set
+// survives recreation so restored committed key paths never become disposable
+// merely because they appear in the profile's keyfile field.
+private val ImportedKeyPathsStateSaver = Saver<MutableState<Set<String>>, ArrayList<String>>(
+    save = { state -> ArrayList(state.value) },
+    restore = { saved -> mutableStateOf(saved.toSet()) },
+)
+
 @Composable
 fun ProfilesScreen() {
     val context = LocalContext.current
@@ -167,14 +175,17 @@ fun ProfilesScreen() {
                     saveError = null
                 }
             },
-            onSave = { updated ->
+            onSave = { updated, markKeyCommitted ->
                 if (saving) return@ProfileEditor
                 saving = true
                 saveError = null
                 val onComplete: (Result<Unit>) -> Unit = { result ->
                     saving = false
                     result.fold(
-                        onSuccess = { editing = null },
+                        onSuccess = {
+                            markKeyCommitted()
+                            editing = null
+                        },
                         onFailure = { saveError = it.message ?: "Could not save profile" },
                     )
                 }
@@ -195,7 +206,7 @@ fun ProfileEditor(
     saving: Boolean,
     saveError: String?,
     onDismiss: () -> Unit,
-    onSave: (Profile) -> Unit,
+    onSave: (Profile, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -206,14 +217,16 @@ fun ProfileEditor(
     var keyfilePath by rememberSaveable(initial.id) { mutableStateOf(initial.keyfilePath) }
     var mode by rememberSaveable(initial.id) { mutableStateOf(initial.mode) }
     var pac by rememberSaveable(initial.id) { mutableStateOf(initial.pac) }
-    var importedKeyPath by rememberSaveable(initial.id) { mutableStateOf("") }
+    var importedKeyPaths by rememberSaveable(initial.id, saver = ImportedKeyPathsStateSaver) {
+        mutableStateOf(emptySet())
+    }
     var keyImportError by rememberSaveable(initial.id) { mutableStateOf<String?>(null) }
     var importing by remember(initial.id) { mutableStateOf(false) }
 
     fun dismissEditor() {
-        // Only newly imported, still-unreferenced files are discarded here.
-        // An existing profile's committed key remains owned by the store.
-        ProfilesStore.discardImportedKey(context, importedKeyPath)
+        // Existing profile keys are not in this session set. The store also
+        // refuses any path still referenced by a committed profile.
+        importedKeyPaths.forEach { ProfilesStore.discardImportedKey(context, it) }
         onDismiss()
     }
 
@@ -224,11 +237,13 @@ fun ProfileEditor(
             keyImportError = null
             try {
                 val imported = importKeyFile(context, uri)
-                val replacedImport = importedKeyPath
-                importedKeyPath = imported.absolutePath
+                val replacedKeyPath = keyfilePath
+                val replacedSessionImport = replacedKeyPath in importedKeyPaths
+                importedKeyPaths = importedKeyPaths + imported.absolutePath
                 keyfilePath = imported.absolutePath
-                if (replacedImport.isNotEmpty() && replacedImport != imported.absolutePath) {
-                    ProfilesStore.discardImportedKey(context, replacedImport)
+                if (replacedSessionImport && replacedKeyPath != imported.absolutePath) {
+                    importedKeyPaths = importedKeyPaths - replacedKeyPath
+                    ProfilesStore.discardImportedKey(context, replacedKeyPath)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -296,17 +311,20 @@ fun ProfileEditor(
             TextButton(
                 enabled = !saving && !importing,
                 onClick = {
-                    onSave(
-                        initial.copy(
-                            name = name,
-                            addr = addr,
-                            user = user,
-                            password = password,
-                            keyfilePath = keyfilePath,
-                            mode = mode,
-                            pac = pac,
-                        ),
+                    val updated = initial.copy(
+                        name = name,
+                        addr = addr,
+                        user = user,
+                        password = password,
+                        keyfilePath = keyfilePath,
+                        mode = mode,
+                        pac = pac,
                     )
+                    onSave(updated) {
+                        // Store update commits the profile, performs best-effort
+                        // old-key cleanup, then invokes this ownership transfer.
+                        importedKeyPaths = importedKeyPaths - updated.keyfilePath
+                    }
                 },
             ) {
                 Text(if (saving) "Saving…" else "Save")
