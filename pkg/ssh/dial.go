@@ -156,7 +156,7 @@ func (conf SshConfig) JumpRecursion(ctx context.Context, stopChan <-chan struct{
 	for _, sshConfig := range bastionList {
 		client, err = JumpTo(ctx, baseClient, sshConfig, stopChan)
 		if err != nil {
-			err = fmt.Errorf("failed to jump to %s: %w", sshConfig, err)
+			err = fmt.Errorf("failed to jump to %v: %w", sshConfig, err)
 			return
 		}
 	}
@@ -175,6 +175,9 @@ func (conf SshConfig) Dial(ctx context.Context, stopChan <-chan struct{}) (clien
 		return nil, err
 	}
 	d := net.Dialer{Timeout: sshDialTimeout, KeepAlive: sshKeepAliveTime}
+	if conf.Dialer != nil {
+		d = *conf.Dialer
+	}
 	conn, err := d.DialContext(ctx, "tcp", conf.Addr)
 	if err != nil {
 		return nil, fmt.Errorf("dial SSH %s: %w: %w", conf.Addr, err, ErrSSHConnect)

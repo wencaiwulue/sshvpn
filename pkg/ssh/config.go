@@ -15,6 +15,10 @@ type SshConfig struct {
 	GSSAPIKeytabConf string `yaml:"gssapi-keytab"`
 	GSSAPIPassword   string `yaml:"gssapi-password"`
 	GSSAPICacheFile  string `yaml:"gssapi-cache"`
+	// Dialer overrides the TCP dialer used for the primary SSH connection
+	// (the engine injects a VPN-protecting dialer on Android). Jump dials run
+	// on the bastion and are not affected. Not serialized.
+	Dialer *net.Dialer `yaml:"-"`
 }
 
 // IsEmpty reports whether the SSH config has no address, alias, or jump host configured.
