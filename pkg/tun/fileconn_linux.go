@@ -105,7 +105,7 @@ func (d *noPIFileDevice) MTU() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	var ifr [fileIfReqSize]byte
 	copy(ifr[:], d.name)
 	_, _, errno := unix.Syscall(
