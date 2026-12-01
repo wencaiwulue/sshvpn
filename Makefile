@@ -85,7 +85,8 @@ sship-android-arm64:
 # ---------android-----------
 
 # ---------android app-----------
-# Requires a local Android SDK (ANDROID_HOME) with NDK, gomobile on PATH.
+# Requires a local Android SDK (ANDROID_HOME) with NDK and gobind on PATH.
+# Both mobile tools are pinned by go.mod; gomobile is run via `go tool`.
 # CI (.github/workflows/android.yml) is the authoritative gate; local is
 # convenience.
 .PHONY: android
@@ -97,7 +98,7 @@ android:
 	# prefix); without it they land in the top-level `mobile` package.
 	ANDROID_HOME=$${ANDROID_HOME:-$$HOME/Library/Android/sdk} \
 	ANDROID_NDK_HOME=$${ANDROID_NDK_HOME:-$$(ls -d $${ANDROID_HOME:-$$HOME/Library/Android/sdk}/ndk/* 2>/dev/null | sort -V | tail -1)} \
-	gomobile bind -target=android -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
+	go tool gomobile bind -target=android -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
 	cd android && gradle assembleDebug assembleRelease
 # ---------android app-----------
 

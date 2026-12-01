@@ -25,12 +25,31 @@ jobs:
           echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -1)" >> "$GITHUB_ENV"
 
-      - name: Install gomobile
-        run: go install golang.org/x/mobile/cmd/gomobile@latest && go install golang.org/x/mobile/cmd/gobind@latest
+      - name: Install pinned gobind
+        run: |
+          mkdir -p "$RUNNER_TEMP/mobile-tools"
+          go build -o "$RUNNER_TEMP/mobile-tools/gobind" golang.org/x/mobile/cmd/gobind
+          echo "$RUNNER_TEMP/mobile-tools" >> "$GITHUB_PATH"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.12"
+
+      - name: Decode release keystore (optional)
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE }}
+          KS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS" ]; then
+            echo "ANDROID_KEYSTORE is not set; the release APK will be unsigned and not installable."
+            exit 0
+          fi
+          umask 077
+          printf '%s' "$KS" | base64 --decode > android/release.keystore
+          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KS_PASSWORD" "$KS_ALIAS" "$KS_KEY_PASSWORD" > android/keystore.properties
 
       - name: Build aar + APK (debug and release)
         run: make android

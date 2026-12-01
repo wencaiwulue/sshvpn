@@ -1,0 +1,25 @@
+# sship Android on-device smoke checklist (manual, per release)
+
+Run on a real arm64 device with a reachable SSH server running `sship server`.
+Use the signed `sship-app_<tag>.apk`; an `app-release-unsigned.apk` is only a
+build-check artifact and is not installable.
+
+- [ ] Install `sship-app_<tag>.apk` (sideload; enable installs from the browser
+  or file manager when Android prompts).
+- [ ] Add a profile with the SSH address (`host:port`), username, and password
+  or an imported private key. Tap **Connect** and explicitly approve Android's
+  **VPN connection request** consent dialog.
+- [ ] Confirm that status shows **Connected** and the foreground-service
+  notification remains visible.
+- [ ] Open a browser: an external IP echo site shows the SSH server's egress IP.
+  It should differ from the device's normal mobile/Wi-Fi egress IP.
+- [ ] Select PAC mode with an IP-based PAC. Confirm that a `DIRECT` rule reaches
+  a local-network host while other traffic still egresses through the server.
+- [ ] Turn airplane mode on and off. The app shows **Reconnecting**, then
+  **Connected**. A persistent retriable failure stops after at most five
+  reconnect attempts and shows **Failed** for manual retry.
+- [ ] Tap **Disconnect** in the notification. Confirm that the TUN interface is
+  torn down, status shows **Disconnected**, and normal device networking is
+  fully restored.
+- [ ] Open the **Logs** tab and confirm that it contains engine lines for SSH
+  dialing, tunnel setup, forwarders, and any reconnect/failure diagnostics.
