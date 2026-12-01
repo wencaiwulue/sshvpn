@@ -26,6 +26,19 @@ type tunEndpoint struct {
 	tun      net.Conn
 	once     sync.Once
 	endpoint *channel.Endpoint
+	// dead closes exactly once, when either pump goroutine exits
+	// (whatever the reason: TUN conn closed under us, a failed
+	// tun.Write, or ctx cancellation). Callers observe it to detect a
+	// dead link — the stack itself keeps running.
+	dead     chan struct{}
+	deadOnce sync.Once
+}
+
+// markDead closes the endpoint's dead channel exactly once. It is deferred
+// by both pump goroutines, so the first pump exit is observable however the
+// pumps die.
+func (e *tunEndpoint) markDead() {
+	e.deadOnce.Do(func() { close(e.dead) })
 }
 
 // WritePackets writes packets. Must not be called with an empty list of
@@ -75,6 +88,7 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 	// queue --> tun
 	e.once.Do(func() {
 		go func() {
+			defer e.markDead()
 			for {
 				select {
 				case <-e.ctx.Done():
@@ -101,6 +115,7 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 		}()
 		// tun --> dispatcher
 		go func() {
+			defer e.markDead()
 			// full(all use gvisor), mix(cluster network use gvisor), raw(not use gvisor)
 			// The buffer is reused across reads: buffer.MakeWithData below copies
 			// the packet into gvisor's own storage before InjectInbound, so the
@@ -113,8 +128,10 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 					if e.ctx.Err() == nil {
 						// The TUN conn was closed under us while the engine
 						// was still running (e.g. Android revoking the
-						// VpnService fd). Never fatal: log and stop the pump;
-						// the engine observes the dead link separately.
+						// VpnService fd). Never fatal: log and stop the pump.
+						// The deferred markDead closes the endpoint's dead
+						// channel, and the engine selects on it in run() to
+						// report "link closed" through Done().
 						log.Errorf("[TUN]: read from tun failed: %v", err)
 					} else {
 						log.Info("tun device closed")
@@ -230,11 +247,20 @@ func (e *tunEndpoint) Close() {
 func (e *tunEndpoint) SetOnCloseAction(func()) {
 }
 
-func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) stack.LinkEndpoint {
+// NewTunEndpoint returns a gVisor link endpoint pumping packets between tun
+// and the stack, plus the endpoint's death channel. The channel closes once
+// when either pump goroutine exits — the TUN conn dying under us (e.g.
+// Android revoking the VpnService fd), a failed tun.Write, or ctx
+// cancellation — so a caller that only watches the SSH session can still
+// observe a dead data path. The pumps start in Attach; until then the
+// channel never closes.
+func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) (stack.LinkEndpoint, <-chan struct{}) {
 	addr, _ := tcpip.ParseMACAddress("02:03:03:04:05:06")
-	return &tunEndpoint{
+	e := &tunEndpoint{
 		ctx:      ctx,
 		tun:      tun,
 		endpoint: channel.New(1024, mtu, addr),
+		dead:     make(chan struct{}),
 	}
+	return e, e.dead
 }

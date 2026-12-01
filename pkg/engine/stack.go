@@ -20,12 +20,15 @@ import (
 )
 
 // newStack creates the gVisor network stack attached to tunConn via a TUN
-// link endpoint. Transport handlers are NOT wired here; the caller registers
-// netstack.TCPForwarder/UDPForwarder via SetTransportProtocolHandler after
-// the stack exists. ctx is the run context: the link endpoint's pump
-// goroutines watch it to exit when the engine stops.
-func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stack.Stack, error) {
-	endpoint := tun.NewTunEndpoint(ctx, tunConn, mtu)
+// link endpoint. It also returns the link's death channel: it closes when
+// either TUN pump exits, so run() can report a dead link (the SSH session
+// alone never notices it). Transport handlers are NOT wired here; the
+// caller registers netstack.TCPForwarder/UDPForwarder via
+// SetTransportProtocolHandler after the stack exists. ctx is the run
+// context: the link endpoint's pump goroutines watch it to exit when the
+// engine stops.
+func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stack.Stack, <-chan struct{}, error) {
+	endpoint, linkDead := tun.NewTunEndpoint(ctx, tunConn, mtu)
 	s := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
 			ipv4.NewProtocol,
@@ -67,7 +70,7 @@ func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stack.Stack, 
 	{
 		opt := tcpip.TCPSACKEnabled(true)
 		if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &opt); err != nil {
-			return nil, fmt.Errorf("SetTransportProtocolOption(%d, &%T(%t)): %s", tcp.ProtocolNumber, opt, opt, err)
+			return nil, nil, fmt.Errorf("SetTransportProtocolOption(%d, &%T(%t)): %s", tcp.ProtocolNumber, opt, opt, err)
 		}
 	}
 
@@ -75,10 +78,10 @@ func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stack.Stack, 
 	{
 		opt := tcpip.DefaultTTLOption(64)
 		if err := s.SetNetworkProtocolOption(ipv4.ProtocolNumber, &opt); err != nil {
-			return nil, fmt.Errorf("SetNetworkProtocolOption(%d, &%T(%d)): %s", ipv4.ProtocolNumber, opt, opt, err)
+			return nil, nil, fmt.Errorf("SetNetworkProtocolOption(%d, &%T(%d)): %s", ipv4.ProtocolNumber, opt, opt, err)
 		}
 		if err := s.SetNetworkProtocolOption(ipv6.ProtocolNumber, &opt); err != nil {
-			return nil, fmt.Errorf("SetNetworkProtocolOption(%d, &%T(%d)): %s", ipv6.ProtocolNumber, opt, opt, err)
+			return nil, nil, fmt.Errorf("SetNetworkProtocolOption(%d, &%T(%d)): %s", ipv6.ProtocolNumber, opt, opt, err)
 		}
 	}
 
@@ -86,24 +89,24 @@ func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stack.Stack, 
 	{
 		opt := tcpip.TCPModerateReceiveBufferOption(true)
 		if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &opt); err != nil {
-			return nil, fmt.Errorf("SetTransportProtocolOption(%d, &%T(%t)): %s", tcp.ProtocolNumber, opt, opt, err)
+			return nil, nil, fmt.Errorf("SetTransportProtocolOption(%d, &%T(%t)): %s", tcp.ProtocolNumber, opt, opt, err)
 		}
 	}
 
 	{
 		if err := s.SetForwardingDefaultAndAllNICs(ipv4.ProtocolNumber, true); err != nil {
-			return nil, fmt.Errorf("set ipv4 forwarding: %s", err)
+			return nil, nil, fmt.Errorf("set ipv4 forwarding: %s", err)
 		}
 		if err := s.SetForwardingDefaultAndAllNICs(ipv6.ProtocolNumber, true); err != nil {
-			return nil, fmt.Errorf("set ipv6 forwarding: %s", err)
+			return nil, nil, fmt.Errorf("set ipv6 forwarding: %s", err)
 		}
 	}
 
 	{
 		option := tcpip.TCPModerateReceiveBufferOption(true)
 		if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &option); err != nil {
-			return nil, fmt.Errorf("set TCP moderate receive buffer: %s", err)
+			return nil, nil, fmt.Errorf("set TCP moderate receive buffer: %s", err)
 		}
 	}
-	return s, nil
+	return s, linkDead, nil
 }

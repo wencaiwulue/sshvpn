@@ -2,11 +2,16 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/yamux"
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/wencaiwulue/sship/pkg/ssh"
 )
@@ -103,6 +108,129 @@ func TestEngineDirectDialReturnsNativeUDPConn(t *testing.T) {
 type nopProtector struct{}
 
 func (nopProtector) Protect(int) error { return nil }
+
+// deadConn simulates the TUN side dying under the engine (e.g. Android
+// revoking the VpnService fd): Read blocks until Close and then fails;
+// Write always fails.
+type deadConn struct {
+	mu     sync.Mutex
+	closed chan struct{}
+}
+
+func newDeadConn() *deadConn { return &deadConn{closed: make(chan struct{})} }
+func (c *deadConn) Read(b []byte) (int, error) {
+	<-c.closed
+	return 0, errors.New("tun device closed")
+}
+func (c *deadConn) Write(b []byte) (int, error) { return 0, errors.New("tun device closed") }
+func (c *deadConn) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.closed:
+	default:
+		close(c.closed)
+	}
+	return nil
+}
+func (c *deadConn) LocalAddr() net.Addr              { return &net.IPAddr{} }
+func (c *deadConn) RemoteAddr() net.Addr             { return &net.IPAddr{} }
+func (c *deadConn) SetDeadline(time.Time) error      { return nil }
+func (c *deadConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *deadConn) SetWriteDeadline(time.Time) error { return nil }
+
+// fakeSSHConn lets a white-box test own an *gossh.Client without an SSH
+// server: run() only calls Close on it during teardown.
+type fakeSSHConn struct {
+	closeOnce sync.Once
+}
+
+func (c *fakeSSHConn) User() string          { return "test" }
+func (c *fakeSSHConn) SessionID() []byte     { return nil }
+func (c *fakeSSHConn) ClientVersion() []byte { return nil }
+func (c *fakeSSHConn) ServerVersion() []byte { return nil }
+func (c *fakeSSHConn) RemoteAddr() net.Addr  { return &net.TCPAddr{} }
+func (c *fakeSSHConn) LocalAddr() net.Addr   { return &net.TCPAddr{} }
+func (c *fakeSSHConn) SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error) {
+	return false, nil, nil
+}
+func (c *fakeSSHConn) OpenChannel(name string, data []byte) (gossh.Channel, <-chan *gossh.Request, error) {
+	return nil, nil, errors.New("no channels")
+}
+func (c *fakeSSHConn) Close() error {
+	c.closeOnce.Do(func() {})
+	return nil
+}
+func (c *fakeSSHConn) Wait() error { return nil }
+
+// newTestEngine builds a Started engine without a real SSH server: a live
+// yamux session over net.Pipe stands in for the tunnel (it stays open until
+// run() tears it down) and a fake ssh client stands in for the SSH
+// connection. tunConn plays the TUN link — pass a deadConn and close it to
+// simulate the VpnService fd being revoked.
+func newTestEngine(t *testing.T, tunConn net.Conn, mtu int) *Engine {
+	t.Helper()
+	a, b := net.Pipe()
+	t.Cleanup(func() { _ = b.Close() })
+	session, err := yamux.Client(a, nil)
+	if err != nil {
+		t.Fatalf("yamux session: %v", err)
+	}
+	e := New()
+	e.cfg = Config{MTU: mtu}
+	e.session = session
+	e.sshClient = &gossh.Client{Conn: &fakeSSHConn{}}
+	if err := e.Start(tunConn); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	return e
+}
+
+// TestEngineDoneFiresOnTunLinkDeath is the I1 regression: when the TUN side
+// dies while the tunnel session is still open, Done must deliver "link
+// closed". Pre-fix, run() blocked on session.CloseChan() forever and the app
+// stayed "connected" over a dead data path.
+func TestEngineDoneFiresOnTunLinkDeath(t *testing.T) {
+	conn := newDeadConn()
+	e := newTestEngine(t, conn, 1500)
+	// The tunnel session must still be alive when the link dies.
+	select {
+	case <-e.session.CloseChan():
+		t.Fatal("session must be open before the link dies")
+	default:
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close tun conn: %v", err)
+	}
+	select {
+	case err := <-e.Done():
+		if err == nil || err.Error() != "link closed" {
+			t.Fatalf("Done must report link closed, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Done did not fire after the TUN link died")
+	}
+}
+
+// TestEngineStopStillReportsCanceledWhenLinkDies guards the Stop path of the
+// same select: the pumps exit on run-context cancellation too, so linkDead
+// also fires on Stop — the result must stay context.Canceled, never
+// "link closed".
+func TestEngineStopStillReportsCanceledWhenLinkDies(t *testing.T) {
+	// deadConn's Read never unblocks and nothing writes, so the link
+	// cannot die on its own here — only Stop can end the run.
+	conn := newDeadConn()
+	e := newTestEngine(t, conn, 1500)
+	e.Stop()
+	select {
+	case err := <-e.Done():
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Stop must yield context.Canceled, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Done did not fire after Stop")
+	}
+}
 
 // TestNewRouterModes verifies the single construction point for routers:
 // default/global tunnels everything, pac consults the PAC file, and a bad

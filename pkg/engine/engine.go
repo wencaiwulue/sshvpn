@@ -52,8 +52,13 @@ type Engine struct {
 	stack      *stack.Stack
 	runCtx     context.Context
 	runCancel  context.CancelFunc
-	done       chan error
-	started    bool
+	// linkDead closes when either TUN pump goroutine exits: the run
+	// loop watches it so a dead TUN link (e.g. Android revoking the
+	// VpnService fd) is reported through Done even while the tunnel
+	// session is alive.
+	linkDead <-chan struct{}
+	done     chan error
+	started  bool
 
 	// OnDNSAnswer is an optional callback invoked for every datagram
 	// returning from the tunnel's remote side. The CLI sets it before
@@ -150,7 +155,7 @@ func (e *Engine) Start(tunConn net.Conn) error {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	// 7. gVisor stack (create first, then attach handlers — the forwarder
 	// constructors need the stack, so handler wiring happens after creation)
-	s, err := newStack(runCtx, tunConn, uint32(e.cfg.MTU))
+	s, linkDead, err := newStack(runCtx, tunConn, uint32(e.cfg.MTU))
 	if err != nil {
 		runCancel()
 		return err
@@ -158,6 +163,7 @@ func (e *Engine) Start(tunConn net.Conn) error {
 	e.stack = s
 	e.runCtx = runCtx
 	e.runCancel = runCancel
+	e.linkDead = linkDead
 	e.done = make(chan error, 1)
 	e.started = true
 
@@ -175,11 +181,12 @@ func (e *Engine) Start(tunConn net.Conn) error {
 	return nil
 }
 
-// run blocks until the run context is canceled or the tunnel dies, then
-// closes the stack, the tunnel session and the SSH connection. Stack.Close
-// aborts the transport endpoints, which completes the forwarder handlers and
-// closes the sockets they dialed for each flow; it does NOT remove the NIC or
-// close the link endpoint. The TUN device itself is owned by the caller.
+// run blocks until the run context is canceled, the tunnel dies, or the TUN
+// link dies, then closes the stack, the tunnel session and the SSH
+// connection. Stack.Close aborts the transport endpoints, which completes
+// the forwarder handlers and closes the sockets they dialed for each flow;
+// it does NOT remove the NIC or close the link endpoint. The TUN device
+// itself is owned by the caller.
 func (e *Engine) run() (result error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -195,6 +202,19 @@ func (e *Engine) run() (result error) {
 		result = e.runCtx.Err()
 	case <-e.session.CloseChan():
 		result = fmt.Errorf("tunnel closed")
+	case <-e.linkDead:
+		// The pumps also exit on run-context cancellation, so a normal
+		// Stop closes linkDead too. Distinguish: with the context still
+		// live the link died on its own (e.g. the VpnService fd revoked
+		// while the tunnel lives) and that is the terminal error; with
+		// the context canceled this is just the Stop teardown and the
+		// result stays context.Canceled.
+		select {
+		case <-e.runCtx.Done():
+			result = e.runCtx.Err()
+		default:
+			result = fmt.Errorf("link closed")
+		}
 	}
 	e.stack.Close()
 	_ = e.session.Close()
@@ -203,8 +223,8 @@ func (e *Engine) run() (result error) {
 }
 
 // Done returns the run result: nil channel before Start, then exactly one
-// error (context.Canceled after Stop, "tunnel closed" on tunnel death, or an
-// engine panic).
+// error (context.Canceled after Stop, "tunnel closed" on tunnel death,
+// "link closed" on TUN link death, or an engine panic).
 func (e *Engine) Done() <-chan error { return e.done }
 
 // Stop cancels the run context; Done() then fires and the data plane is torn

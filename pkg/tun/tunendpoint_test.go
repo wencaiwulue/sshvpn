@@ -111,7 +111,7 @@ func TestTunPumpsExitGracefullyOnConnClose(t *testing.T) {
 
 	conn := newErrConn()
 	before := runtime.NumGoroutine()
-	ep := NewTunEndpoint(ctx, conn, 1500)
+	ep, _ := NewTunEndpoint(ctx, conn, 1500)
 	// Attach starts both pump goroutines (queue->tun and tun->dispatcher).
 	// A nil dispatcher is what the stack passes when the NIC is removed.
 	ep.Attach(nil)
@@ -146,5 +146,49 @@ func TestTunPumpsExitGracefullyOnConnClose(t *testing.T) {
 	}
 	if after := runtime.NumGoroutine(); after > before {
 		t.Fatalf("pump goroutines did not exit: %d goroutines before, %d after", before, after)
+	}
+}
+
+// TestTunEndpointDeadFiresOnPumpExit pins the link-death wiring at the tun
+// layer (I1): whichever pump exits first must close the endpoint's dead
+// channel, so the engine can observe a revoked TUN fd even while the tunnel
+// session and the run context are still alive.
+func TestTunEndpointDeadFiresOnPumpExit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Read pump: closing the conn under a live context kills the pump.
+	conn := newErrConn()
+	ep, dead := NewTunEndpoint(ctx, conn, 1500)
+	ep.Attach(nil)
+	select {
+	case <-dead:
+		t.Fatal("dead must not fire while the link is healthy")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close conn: %v", err)
+	}
+	select {
+	case <-dead:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dead channel did not close after the read pump died")
+	}
+
+	// Write pump: a failing tun.Write kills the pump on its own.
+	writeConn := newErrConn()
+	writeEp, writeDead := NewTunEndpoint(ctx, writeConn, 1500)
+	writeEp.Attach(nil)
+	var list stack.PacketBufferList
+	list.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{
+		Payload: buffer.MakeWithData([]byte{0x45, 0, 0, 0, 0, 0, 0, 0}),
+	}))
+	if n, err := writeEp.WritePackets(list); n != 1 && err != nil {
+		t.Fatalf("queueing packet failed: n=%d err=%v", n, err)
+	}
+	select {
+	case <-writeDead:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dead channel did not close after the write pump died")
 	}
 }
