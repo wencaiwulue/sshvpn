@@ -1,2 +1,6 @@
 /bin/
 /build/
+
+# Android build outputs and local libs
+android/app/build
+android/app/libs
