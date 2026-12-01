@@ -42,10 +42,8 @@ class SshipVpnService : VpnService() {
         // authority — the app puts no caps on the system interface) and to
         // the engine (TUN device + gVisor link MTU): frames larger than
         // the device MTU are dropped silently by the kernel.
-        // On-device watch item: the pinned wireguard-go's
-        // CreateTUNFromFile issues a setMTU ioctl that can EPERM; any such
-        // Go-side MTU error surfaces as a Start failure (Prepare/Start
-        // throw), it does not pass silently.
+        // The fd path uses a no-PI adapter (raw IP, no netlink monitor and
+        // no setMTU ioctl), so Builder.setMtu is the only MTU authority.
         private const val MTU = 1500
 
         // Reconnect policy: at most five total attempts with exponential
