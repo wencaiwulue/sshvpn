@@ -1,8 +1,9 @@
 package dev.sship.app.ui
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
-import androidx.activity.compose.LocalActivity
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +85,12 @@ private val ImportedKeyPathsStateSaver = Saver<MutableState<Set<String>>, ArrayL
     restore = { saved -> mutableStateOf(saved.toSet()) },
 )
 
+private tailrec fun Context.findActivity(): ComponentActivity? = when (this) {
+    is ComponentActivity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 class ProfilesViewModel : ViewModel() {
     data class EditorSaveState(val saving: Boolean = false, val completed: Boolean = false)
     data class ErrorMessage(val id: Long, val text: String)
@@ -131,7 +138,7 @@ class ProfilesViewModel : ViewModel() {
 fun ProfilesScreen() {
     val context = LocalContext.current
     val profilesViewModel: ProfilesViewModel = viewModel(
-        viewModelStoreOwner = LocalActivity.current ?: error("ProfilesScreen requires an activity"),
+        viewModelStoreOwner = context.findActivity() ?: error("ProfilesScreen requires an activity"),
     )
     val profiles by ProfilesStore.profiles.collectAsStateWithLifecycle()
     val currentId by ProfilesStore.currentId.collectAsStateWithLifecycle()
