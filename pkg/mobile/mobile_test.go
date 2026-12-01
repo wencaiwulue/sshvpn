@@ -1,0 +1,68 @@
+package mobile
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	log "github.com/sirupsen/logrus"
+)
+
+func TestRingBuffer(t *testing.T) {
+	for i := 0; i < ringSize+50; i++ {
+		addLogToRing("line " + string(rune('a'+i%26)) + " " + itoa(i))
+	}
+	logs := GetLogs()
+	lines := strings.Split(strings.TrimRight(logs, "\n"), "\n")
+	if len(lines) != ringSize {
+		t.Fatalf("ring must cap at %d entries, got %d", ringSize, len(lines))
+	}
+	if !strings.Contains(lines[len(lines)-1], itoa(ringSize+49)) {
+		t.Fatalf("newest entry missing: %q", lines[len(lines)-1])
+	}
+}
+
+func itoa(n int) string {
+	return fmt.Sprintf("%d", n)
+}
+
+func TestEngineStartRejectsBadFD(t *testing.T) {
+	e := NewEngine()
+	l := &noopListener{}
+	if err := e.Start(-1, 1500, l); err == nil {
+		t.Fatal("expected error for fd -1")
+	}
+}
+
+// TestStopBeforeStart covers the Stop/Close composition: Stop on an engine
+// that was only Prepared (or not even) must not panic and must leave the
+// engine reusable-free (engine.Close is the abandoned-Prepare cleanup).
+func TestStopBeforeStart(t *testing.T) {
+	e := NewEngine()
+	e.Stop() // never Prepared, never Started — must be a safe no-op
+	e.Stop()
+}
+
+func TestInstallLogHookIdempotent(t *testing.T) {
+	InstallLogHook()
+	InstallLogHook()
+	log.Info("mobile hook idempotence probe")
+	logs := GetLogs()
+	if n := strings.Count(logs, "mobile hook idempotence probe"); n != 1 {
+		t.Fatalf("hook must fire exactly once, got %d copies", n)
+	}
+}
+
+type noopListener struct{}
+
+func (noopListener) OnConnected()          {}
+func (noopListener) OnDisconnected(string) {}
+
+type noopProtector struct{}
+
+func (noopProtector) Protect(fd int32) error { return nil }
+
+var (
+	_ EventListener   = noopListener{}
+	_ SocketProtector = noopProtector{}
+)

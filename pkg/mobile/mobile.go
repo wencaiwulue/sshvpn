@@ -1,0 +1,166 @@
+// Package mobile is the gomobile binding surface for the Android app.
+// It is intentionally narrow: MobileConfig in, DNS servers / events out.
+// gomobile cannot bind function types — callbacks are interfaces, and
+// integer fds are int32 to map to Java int.
+//
+// Everything the Kotlin side can call lives here; it must stay free of
+// Go-isms gomobile can't translate (no slices of structs in signatures,
+// no func fields, no variadics on the bound methods).
+package mobile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/wencaiwulue/sship/pkg/engine"
+	"github.com/wencaiwulue/sship/pkg/ssh"
+	"github.com/wencaiwulue/sship/pkg/tun"
+)
+
+// MobileConfig is the app-facing config (plain fields only, for gomobile).
+// Mirrors the profile fields the app stores.
+type MobileConfig struct {
+	Addr     string
+	User     string
+	Password string
+	Keyfile  string
+	Mode     string // "global" | "pac"
+	Pac      string
+	Port     int32
+}
+
+// SocketProtector excludes sockets from the VPN. Implemented on the Kotlin
+// side as VpnService.protect(fd). int32 maps to Java int.
+type SocketProtector interface {
+	Protect(fd int32) error
+}
+
+// EventListener receives lifecycle callbacks on the Kotlin side. The
+// methods are invoked from a mobile-owned goroutine, so implementations
+// must be thread-safe (Kotlin side should hop to a main-thread handler).
+type EventListener interface {
+	OnConnected()
+	OnDisconnected(reason string)
+}
+
+// Engine adapts pkg/engine to the gomobile surface. One Engine per VPN
+// session; Stop is terminal (create a new Engine for a reconnect).
+type Engine struct {
+	eng    *engine.Engine
+	config engine.Config
+
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// NewEngine is the gomobile constructor. The created context scopes the
+// whole session: it is passed to engine.Prepare (so an in-progress SSH dial
+// is aborted by Stop) and canceled on Stop.
+func NewEngine() *Engine {
+	InstallLogHook()
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Engine{
+		eng:    engine.New(),
+		ctx:    ctx,
+		cancel: cancel,
+	}
+}
+
+// protectorAdapter widens the mobile int32-fd interface to engine's int-fd
+// one (gomobile cannot bind Go function or interface conversions itself).
+type protectorAdapter struct {
+	p SocketProtector
+}
+
+func (a protectorAdapter) Protect(fd int) error {
+	return a.p.Protect(int32(fd))
+}
+
+// Prepare dials SSH, reads the remote DNS config and opens the yamux
+// tunnel. Returns the remote DNS servers for VpnService.Builder. A nil
+// protector is accepted (non-Android callers) and skips protection.
+func (e *Engine) Prepare(cfg MobileConfig, p SocketProtector) ([]string, error) {
+	e.config = engine.Config{
+		SSH: ssh.SshConfig{
+			Addr:     cfg.Addr,
+			User:     cfg.User,
+			Password: cfg.Password,
+			Keyfile:  cfg.Keyfile,
+		},
+		Mode: cfg.Mode,
+		PAC:  cfg.Pac,
+		Port: int(cfg.Port),
+	}
+	var prot engine.SocketProtector
+	if p != nil {
+		prot = protectorAdapter{p: p}
+	}
+	if err := e.eng.Prepare(e.ctx, e.config, prot); err != nil {
+		// The engine keeps partially-prepared resources on a failed
+		// Prepare; release them so a retry starts clean.
+		e.eng.Close()
+		return nil, err
+	}
+	return e.eng.DnsServers(), nil
+}
+
+// Start converts the VpnService fd into a TUN conn and runs the engine.
+// Non-blocking: terminal state is delivered via l.OnDisconnected. The conn
+// is owned by this Engine and closed when the run ends.
+func (e *Engine) Start(fd int32, mtu int32, l EventListener) error {
+	if fd < 0 {
+		return fmt.Errorf("invalid tun fd %d", fd)
+	}
+	conn, err := tun.NewFileConn(int(fd), int(mtu))
+	if err != nil {
+		return err
+	}
+	if err := e.eng.Start(conn); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	if l != nil {
+		l.OnConnected()
+	}
+	go func() {
+		err := <-e.eng.Done()
+		// The conn is ours (built from the VpnService fd); close it on
+		// every exit path — the engine never owns it.
+		_ = conn.Close()
+		if l != nil {
+			reason := "stopped"
+			if err != nil && !errors.Is(err, context.Canceled) {
+				reason = err.Error()
+			}
+			l.OnDisconnected(reason)
+		}
+	}()
+	return nil
+}
+
+// Stop terminates the engine session and releases its resources. It composes
+// the engine's two teardown entry points:
+//   - eng.Stop() cancels the run context when Start was reached (Done()
+//     then fires and run() tears the data plane down);
+//   - eng.Close() releases the SSH/tunnel resources when Start was never
+//     reached (abandoned Prepare); after Start it is a no-op, so both are
+//     safe to call unconditionally.
+//
+// It also cancels the session context, aborting an in-flight Prepare dial,
+// and is idempotent.
+func (e *Engine) Stop() {
+	e.cancel()
+	e.eng.Stop()
+	e.eng.Close()
+}
+
+// GetLogs returns the last ringSize log lines (engine + app via logrus).
+func (e *Engine) GetLogs() string { return GetLogs() }
+
+// GetLogs returns the ring buffer contents as newline-terminated lines.
+func GetLogs() string {
+	ringMu.Lock()
+	defer ringMu.Unlock()
+	return joinRing()
+}
