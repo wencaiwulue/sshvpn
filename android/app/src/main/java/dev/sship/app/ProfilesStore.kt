@@ -287,6 +287,9 @@ object ProfilesStore {
     }
 
     private fun bestEffortDeleteManagedFile(ctx: Context, path: String, message: String) {
+        // Callers hold the transaction mutex after publishing the updated list.
+        // Multiple profiles may intentionally share one imported key/PAC file.
+        if (_profiles.value.any { it.keyfilePath == path || it.pac == path }) return
         try {
             deleteManagedFile(ctx, path, "keys")
             deleteManagedFile(ctx, path, "pac")
