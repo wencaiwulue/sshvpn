@@ -125,16 +125,23 @@ func (e *Engine) Prepare(cfg *MobileConfig, p SocketProtector) (string, error) {
 	return strings.Join(e.eng.DnsServers(), ","), nil
 }
 
+// newFileConn is a test seam for proving Start's exactly-one-close contract
+// without requiring a kernel TUN device in unit tests.
+var newFileConn = tun.NewFileConn
+
 // Start converts the VpnService fd into a TUN conn and runs the engine.
-// mtu is the TUN device MTU (fed to NewFileConn as before); the gVisor link
-// MTU comes from MobileConfig.MTU. Non-blocking: terminal state is delivered
-// via l.OnDisconnected. The conn is owned by this Engine and closed when the
-// run ends.
+// The caller must detach its ParcelFileDescriptor immediately before this
+// call. Go consumes the original fd on every path: NewFileConn closes it if
+// device construction fails, Start closes the conn if engine startup fails,
+// and the Done watcher closes it after a successful run. mtu is the TUN device
+// MTU (ignored by Android's no-PI path, where Builder.setMtu is authoritative);
+// the gVisor link MTU comes from MobileConfig.MTU. Non-blocking: terminal state
+// is delivered via l.OnDisconnected.
 func (e *Engine) Start(fd int32, mtu int32, l EventListener) error {
 	if fd < 0 {
 		return fmt.Errorf("invalid tun fd %d", fd)
 	}
-	conn, err := tun.NewFileConn(int(fd), int(mtu))
+	conn, err := newFileConn(int(fd), int(mtu))
 	if err != nil {
 		return err
 	}

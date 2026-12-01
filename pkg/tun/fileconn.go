@@ -22,12 +22,13 @@ func NewFileConn(fd int, mtu int) (net.Conn, error) {
 	if fd < 0 {
 		return nil, fmt.Errorf("invalid tun fd %d", fd)
 	}
-	// os.NewFile takes ownership of the fd; tunConn.Close -> Device.Close
-	// closes it again through the file. This mirrors what the WireGuard
-	// Android app does with VpnService-established fds.
+	// os.NewFile transfers the original descriptor to Go. Kotlin detaches its
+	// ParcelFileDescriptor before calling mobile.Engine.Start, so this is the
+	// sole live owner even when device construction fails.
 	file := os.NewFile(uintptr(fd), "tun")
 	dev, err := wgtun.CreateTUNFromFile(file, mtu)
 	if err != nil {
+		_ = file.Close()
 		return nil, fmt.Errorf("tun from fd %d: %w", fd, err)
 	}
 	return &tunConn{

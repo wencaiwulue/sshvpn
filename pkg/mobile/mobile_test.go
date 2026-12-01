@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 
@@ -32,6 +33,42 @@ func TestEngineStartRejectsBadFD(t *testing.T) {
 	if err := e.Start(-1, 1500, l); err == nil {
 		t.Fatal("expected error for fd -1")
 	}
+}
+
+// Engine.Start must close a successfully wrapped fd exactly once when engine
+// startup fails. The seam avoids requiring /dev/net/tun on the test host; the
+// real net.Pipe conn verifies that Close is executed, not merely requested.
+func TestEngineStartFailureClosesConnExactlyOnce(t *testing.T) {
+	original := newFileConn
+	defer func() { newFileConn = original }()
+
+	left, right := net.Pipe()
+	defer right.Close()
+	tracked := &closeCountingConn{Conn: left}
+	newFileConn = func(fd, mtu int) (net.Conn, error) {
+		if fd != 7 || mtu != 1500 {
+			t.Fatalf("unexpected NewFileConn arguments: fd=%d mtu=%d", fd, mtu)
+		}
+		return tracked, nil
+	}
+
+	e := NewEngine() // deliberately not Prepared: engine.Start must fail
+	if err := e.Start(7, 1500, noopListener{}); err == nil {
+		t.Fatal("expected Start on an unprepared engine to fail")
+	}
+	if tracked.closes != 1 {
+		t.Fatalf("conn closed %d times, want exactly once", tracked.closes)
+	}
+}
+
+type closeCountingConn struct {
+	net.Conn
+	closes int
+}
+
+func (c *closeCountingConn) Close() error {
+	c.closes++
+	return c.Conn.Close()
 }
 
 // TestPrepareNilConfig: the pointer parameter is reachable from Java as a

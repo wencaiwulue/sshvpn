@@ -65,7 +65,6 @@ class SshipVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
 
     private var engine: Engine? = null
-    private var tunFd: ParcelFileDescriptor? = null
     private var profile: Profile? = null
     private var connectJob: Job? = null
 
@@ -209,15 +208,13 @@ class SshipVpnService : VpnService() {
                 eng.stop()
                 return VpnPermissionDeniedException()
             }
-            // Kotlin still owns the fd here. Cancellation must close it via
-            // cleanupFailedCycle rather than handing it to Go.
+            // Transfer the original descriptor to Go before every Start call.
+            // From detachFd onward Go closes it on constructor/Start failure and
+            // owns it on success; Kotlin retains no closeable raw-fd wrapper.
+            val rawFd = fd.detachFd()
+            fd = null
+            eng.start(rawFd, MTU, listenerFor(eng, p))
             currentCoroutineContext().ensureActive()
-            eng.start(fd.fd, MTU, listenerFor(eng, p))
-            // Start transferred raw-fd ownership to Go. Detach before the
-            // cancellation check so cleanup cannot close Go's fd.
-            fd.detachFd()
-            currentCoroutineContext().ensureActive()
-            tunFd = fd
             engine = eng
             VpnController.update(VpnState.Connected(p.name, System.currentTimeMillis()))
             notify("Connected · ${p.name}")
@@ -232,17 +229,15 @@ class SshipVpnService : VpnService() {
     }
 
     /**
-     * Stop a failed/cancelled cycle and close its fd wrapper. Before Start
-     * that closes Kotlin's raw fd; after detachFd it leaves Go's fd alone.
+     * Stop a failed/cancelled cycle. The wrapper is closed only if Start was
+     * never entered; a detached descriptor is exclusively owned and closed by
+     * Go, including every Go error path.
      */
     private fun cleanupFailedCycle(eng: Engine, fd: ParcelFileDescriptor?) {
         // Idempotent: cancels the session context (aborts an in-flight
         // dial) and releases partially-prepared SSH/tunnel resources.
         eng.stop()
-        if (fd != null) {
-            runCatching { fd.close() }
-            if (tunFd === fd) tunFd = null
-        }
+        runCatching { fd?.close() }
     }
 
     /**
@@ -262,18 +257,10 @@ class SshipVpnService : VpnService() {
         connectWithRetry(p, resumed = true)
     }
 
-    /**
-     * Stop order matters: Go owns the raw fd while running, so stop()
-     * first (Done() fires and the run tears down, closing the conn), then
-     * close the wrapper. After detachFd() the wrapper close no longer
-     * touches the OS fd anyway — this is belt-and-braces for the window
-     * where Go's own close has not landed yet.
-     */
+    /** Stop the active engine. Go exclusively owns and closes a detached fd. */
     private fun teardown() {
         engine?.stop()
         engine = null
-        runCatching { tunFd?.close() }
-        tunFd = null
     }
 
     private fun mobileConfig(p: Profile): MobileConfig = MobileConfig().apply {

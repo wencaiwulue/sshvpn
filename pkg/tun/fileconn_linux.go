@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 
+	"golang.org/x/sys/unix"
 	wgtun "golang.zx2c4.com/wireguard/tun"
 )
 
@@ -24,6 +25,9 @@ func NewFileConn(fd int, _ int) (net.Conn, error) {
 	}
 	dev, _, err := wgtun.CreateUnmonitoredTUNFromFD(fd)
 	if err != nil {
+		// Kotlin detached this original fd before entering Go. Do not leave a
+		// second os.File wrapper here: close the consumed descriptor directly.
+		_ = unix.Close(fd)
 		return nil, fmt.Errorf("tun from fd %d: %w", fd, err)
 	}
 	return &tunConn{
