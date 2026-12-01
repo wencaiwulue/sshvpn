@@ -34,6 +34,15 @@ func TestEngineStartRejectsBadFD(t *testing.T) {
 	}
 }
 
+// TestPrepareNilConfig: the pointer parameter is reachable from Java as a
+// null reference — it must fail cleanly, not panic (and must not dial).
+func TestPrepareNilConfig(t *testing.T) {
+	e := NewEngine()
+	if _, err := e.Prepare(nil, nil); err == nil {
+		t.Fatal("expected error for nil config")
+	}
+}
+
 // TestStopBeforeStart covers the Stop/Close composition: Stop on an engine
 // that was only Prepared (or not even) must not panic and must leave the
 // engine reusable-free (engine.Close is the abandoned-Prepare cleanup).

@@ -92,9 +92,12 @@ sship-android-arm64:
 android:
 	@test -n "$${ANDROID_HOME:-$$(ls -d ~/Library/Android/sdk 2>/dev/null)}" || { echo "ANDROID_HOME not set and no ~/Library/Android/sdk — see .github/workflows/android.yml for the CI build"; exit 1; }
 	mkdir -p android/app/libs
+	# -javapkg=dev.sship puts the generated classes in the Java package
+	# dev.sship.mobile (gomobile appends the Go package name to the
+	# prefix); without it they land in the top-level `mobile` package.
 	ANDROID_HOME=$${ANDROID_HOME:-$$HOME/Library/Android/sdk} \
 	ANDROID_NDK_HOME=$${ANDROID_NDK_HOME:-$$(ls -d $${ANDROID_HOME:-$$HOME/Library/Android/sdk}/ndk/* 2>/dev/null | sort -V | tail -1)} \
-	gomobile bind -target=android -androidapi=26 -o android/app/libs/sship.aar ./pkg/mobile
+	gomobile bind -target=android -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
 	cd android && gradle assembleDebug assembleRelease
 # ---------android app-----------
 

@@ -4,14 +4,21 @@
 // integer fds are int32 to map to Java int.
 //
 // Everything the Kotlin side can call lives here; it must stay free of
-// Go-isms gomobile can't translate (no slices of structs in signatures,
-// no func fields, no variadics on the bound methods).
+// Go-isms gomobile can't translate. The rules that bite here (verified
+// against the generated stubs, gobind -lang=java):
+//   - struct parameters must be POINTERS (*MobileConfig); struct values
+//     make gobind silently skip the whole method;
+//   - only []byte slices bind ([]string does not) — hence DNS servers
+//     cross the boundary as a comma-joined string;
+//   - error-only returns become Java `throws Exception` on both bound
+//     methods and bound interface implementations.
 package mobile
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/wencaiwulue/sship/pkg/engine"
 	"github.com/wencaiwulue/sship/pkg/ssh"
@@ -83,9 +90,15 @@ func (a protectorAdapter) Protect(fd int) error {
 }
 
 // Prepare dials SSH, reads the remote DNS config and opens the yamux
-// tunnel. Returns the remote DNS servers for VpnService.Builder. A nil
-// protector is accepted (non-Android callers) and skips protection.
-func (e *Engine) Prepare(cfg MobileConfig, p SocketProtector) ([]string, error) {
+// tunnel. Returns the remote DNS servers as a comma-separated string for
+// VpnService.Builder (gomobile cannot bind []string, only []byte). A nil
+// protector is accepted (non-Android callers) and skips protection. cfg
+// must be a *MobileConfig: a struct value parameter makes gobind skip the
+// method entirely.
+func (e *Engine) Prepare(cfg *MobileConfig, p SocketProtector) (string, error) {
+	if cfg == nil {
+		return "", errors.New("mobile: nil config")
+	}
 	e.config = engine.Config{
 		SSH: ssh.SshConfig{
 			Addr:     cfg.Addr,
@@ -107,9 +120,9 @@ func (e *Engine) Prepare(cfg MobileConfig, p SocketProtector) ([]string, error) 
 		// The engine keeps partially-prepared resources on a failed
 		// Prepare; release them so a retry starts clean.
 		e.eng.Close()
-		return nil, err
+		return "", err
 	}
-	return e.eng.DnsServers(), nil
+	return strings.Join(e.eng.DnsServers(), ","), nil
 }
 
 // Start converts the VpnService fd into a TUN conn and runs the engine.
