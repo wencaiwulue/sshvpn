@@ -31,6 +31,10 @@ object ProfilesStore {
                     (0 until arr.length()).map { Profile.fromJson(arr.getJSONObject(it)) }
                 } catch (e: org.json.JSONException) {
                     emptyList()
+                } catch (e: java.io.IOException) {
+                    // Unreadable storage follows the same safe fallback as
+                    // malformed JSON rather than crashing startup.
+                    emptyList()
                 }
             } else emptyList()
             // Restore the persisted selection; an empty or stale id falls

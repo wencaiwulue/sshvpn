@@ -46,9 +46,10 @@ class SshipVpnService : VpnService() {
         // throw), it does not pass silently.
         private const val MTU = 1500
 
-        // Reconnect policy: exponential backoff 1s → 16s, 5 attempts total.
+        // Reconnect policy: exponential backoff 1s → 8s, 5 attempts total.
+        // A fresh connect is immediate, leaving four inter-attempt delays.
         private const val BASE_BACKOFF_MS = 1_000L
-        private const val MAX_BACKOFF_MS = 16_000L
+        private const val MAX_BACKOFF_MS = 8_000L
         private const val MAX_ATTEMPTS = 5
 
         // The engine reports this reason when the session ended via Stop()
@@ -82,14 +83,13 @@ class SshipVpnService : VpnService() {
         }
     }
 
-    // Callbacks arrive on a mobile-owned goroutine; hop into the confined
-    // scope. start() fires onConnected() before it returns, so the
-    // connected state is set by connectOnce itself.
-    private val listener = object : EventListener {
+    // Callbacks arrive on a mobile-owned goroutine. Each connect cycle gets
+    // its own listener so a dying engine cannot act on a newer cycle.
+    private fun listenerFor(owner: Engine, p: Profile) = object : EventListener {
         override fun onConnected() { /* state handled in the connect flow */ }
 
         override fun onDisconnected(reason: String) {
-            scope.launch { handleDisconnect(reason) }
+            scope.launch { handleDisconnect(owner, p, reason) }
         }
     }
 
@@ -104,23 +104,29 @@ class SshipVpnService : VpnService() {
                 val raw = intent.getStringExtra(EXTRA_PROFILE) ?: return START_NOT_STICKY
                 val p = Profile.fromJson(JSONObject(raw))
                 startAsForeground("Connecting… ${p.name}")
-                // A new connect intent (profile switch, manual retry after
-                // Failed) supersedes whatever cycle is running.
-                connectJob?.cancel()
-                teardown()
-                profile = p
-                connectJob = scope.launch { connectWithRetry(p, resumed = false) }
+                scope.launch {
+                    // A new connect intent (profile switch, manual retry after
+                    // Failed) supersedes whatever cycle is running. Keep all
+                    // cancellation, teardown, and profile writes confined.
+                    connectJob?.cancel()
+                    teardown()
+                    profile = p
+                    connectJob = scope.launch { connectWithRetry(p, resumed = false) }
+                }
             }
-            ACTION_DISCONNECT -> {
-                connectJob?.cancel()
-                profile = null
-                teardown()
-                VpnController.update(VpnState.Disconnected)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
+            ACTION_DISCONNECT -> scope.launch { disconnect() }
         }
         return START_NOT_STICKY
+    }
+
+    /** Runs only on the service's confined dispatcher. */
+    private fun disconnect() {
+        connectJob?.cancel()
+        profile = null
+        teardown()
+        VpnController.update(VpnState.Disconnected)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     /**
@@ -137,12 +143,16 @@ class SshipVpnService : VpnService() {
         var immediate = !resumed
         var last: Exception? = null
         while (attempt <= MAX_ATTEMPTS) {
+            // A queued profile switch supersedes this loop even if its job
+            // cancellation arrived while a blocking JNI call was in flight.
+            if (profile != p) return
             if (immediate) {
                 immediate = false
             } else {
                 VpnController.update(VpnState.Reconnecting(p.name, attempt))
                 delay(backoffMs)
                 backoffMs = minOf(backoffMs * 2, MAX_BACKOFF_MS)
+                if (profile != p) return
             }
             val err = connectOnce(p)
             if (err == null) return
@@ -150,6 +160,7 @@ class SshipVpnService : VpnService() {
             if (!isRetriable(err)) break
             attempt++
         }
+        if (profile != p) return
         val reason = if (last == null || isRetriable(last)) {
             "reconnect failed after $MAX_ATTEMPTS attempts: ${last?.let { humanReason(it) } ?: "unknown error"}"
         } else {
@@ -198,14 +209,15 @@ class SshipVpnService : VpnService() {
                 eng.stop()
                 return VpnPermissionDeniedException()
             }
-            tunFd = fd
-            eng.start(fd.fd, MTU, listener)
-            // From here Go solely owns the raw fd (tun.NewFileConn wrapped
-            // it in an *os.File). Detach it from the wrapper so closing the
-            // ParcelFileDescriptor can never double-close the fd under
-            // Go's feet; Go's own conn.Close in the Done goroutine is the
-            // single closer for a running session.
+            // Kotlin still owns the fd here. Cancellation must close it via
+            // cleanupFailedCycle rather than handing it to Go.
+            currentCoroutineContext().ensureActive()
+            eng.start(fd.fd, MTU, listenerFor(eng, p))
+            // Start transferred raw-fd ownership to Go. Detach before the
+            // cancellation check so cleanup cannot close Go's fd.
             fd.detachFd()
+            currentCoroutineContext().ensureActive()
+            tunFd = fd
             engine = eng
             VpnController.update(VpnState.Connected(p.name, System.currentTimeMillis()))
             notify("Connected · ${p.name}")
@@ -219,7 +231,10 @@ class SshipVpnService : VpnService() {
         }
     }
 
-    /** The cycle failed: Go did not take fd ownership, so we close it. */
+    /**
+     * Stop a failed/cancelled cycle and close its fd wrapper. Before Start
+     * that closes Kotlin's raw fd; after detachFd it leaves Go's fd alone.
+     */
     private fun cleanupFailedCycle(eng: Engine, fd: ParcelFileDescriptor?) {
         // Idempotent: cancels the session context (aborts an in-flight
         // dial) and releases partially-prepared SSH/tunnel resources.
@@ -235,7 +250,12 @@ class SshipVpnService : VpnService() {
      * tun.Write ends the session with "link closed"). Reconnect through
      * the same single loop — unless the user stopped it.
      */
-    private suspend fun handleDisconnect(reason: String) {
+    private suspend fun handleDisconnect(owner: Engine, disconnectedProfile: Profile, reason: String) {
+        // Ignore a late Done event from an engine superseded by Connect,
+        // Disconnect, Revoke, or a failed attempt. Check before tracking this
+        // coroutine so a stale callback cannot replace the current connectJob.
+        if (engine !== owner || profile != disconnectedProfile) return
+        connectJob = currentCoroutineContext()[Job]
         val p = profile ?: return
         teardown()
         if (reason == REASON_STOPPED) return // user-initiated Stop — no reconnect
@@ -272,8 +292,7 @@ class SshipVpnService : VpnService() {
     private fun humanReason(e: Exception): String {
         val msg = e.message ?: e.toString()
         return when {
-            msg.contains("ssh: handshake", ignoreCase = true) && msg.contains("password", ignoreCase = true) ->
-                "Authentication failed — check the password or key"
+            isAuthFailure(msg) -> "Authentication failed — check the password or key"
             msg.contains("connect: connection refused", ignoreCase = true) ->
                 "Server unreachable — is sship server running?"
             msg.contains("dial tcp", ignoreCase = true) ->
@@ -282,13 +301,20 @@ class SshipVpnService : VpnService() {
         }
     }
 
+    private fun isAuthFailure(msg: String): Boolean =
+        msg.contains("unable to authenticate", ignoreCase = true) ||
+            msg.contains("authentication failed", ignoreCase = true) ||
+            (msg.contains("ssh: handshake", ignoreCase = true) &&
+                (msg.contains("password", ignoreCase = true) ||
+                    msg.contains("publickey", ignoreCase = true)))
+
     // Wrong credentials and a down server never self-heal: retrying them
     // just burns five timeouts. Network flaps ("dial tcp" timeouts,
     // no-route) do heal. Revoked VPN consent needs the user, not retries.
     private fun isRetriable(e: Exception): Boolean {
         if (e is VpnPermissionDeniedException) return false
         val msg = e.message ?: return false
-        val auth = msg.contains("ssh: handshake", true) && msg.contains("password", true)
+        val auth = isAuthFailure(msg)
         val refused = msg.contains("connect: connection refused", true)
         return !auth && !refused
     }
@@ -333,17 +359,18 @@ class SshipVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        teardown()
-        scope.cancel()
+        // Do not cancel the scope before scheduling its final cleanup: the
+        // cleanup coroutine cancels the scope after teardown completes.
+        connectJob?.cancel()
+        scope.launch {
+            profile = null
+            teardown()
+            scope.cancel()
+        }
         super.onDestroy()
     }
 
     override fun onRevoke() {
-        connectJob?.cancel()
-        profile = null
-        teardown()
-        VpnController.update(VpnState.Disconnected)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        scope.launch { disconnect() }
     }
 }
