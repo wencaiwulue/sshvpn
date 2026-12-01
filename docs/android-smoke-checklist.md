@@ -22,6 +22,14 @@ build-check artifact and is not installable.
 - [ ] Turn airplane mode on and off. The app shows **Reconnecting**, then
   **Connected**. A persistent retriable failure stops after at most five
   reconnect attempts and shows **Failed** for manual retry.
+- [ ] Enable sship as an **Always-on VPN** in Android Settings, reboot the
+  device, and do not open MainActivity. Confirm the service loads the persisted
+  selected profile (or the first profile if selection is absent), shows its
+  foreground notification, reconnects, and passes TCP, UDP, and DNS traffic.
+- [ ] While always-on VPN is enabled, revoke sship's VPN permission from Android
+  Settings during both SSH preparation and Connected state. Confirm revocation
+  stops the active engine, removes the tunnel, does not reconnect, and normal
+  networking is restored.
 - [ ] Tap **Disconnect** in the notification. Confirm that the TUN interface is
   torn down, status shows **Disconnected**, and normal device networking is
   fully restored.

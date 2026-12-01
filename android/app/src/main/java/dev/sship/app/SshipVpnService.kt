@@ -101,22 +101,56 @@ class SshipVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CONNECT -> {
-                val raw = intent.getStringExtra(EXTRA_PROFILE) ?: return START_NOT_STICKY
-                val p = Profile.fromJson(JSONObject(raw))
-                startAsForeground("Connecting… ${p.name}")
-                scope.launch {
-                    // A new connect intent (profile switch, manual retry after
-                    // Failed) supersedes whatever cycle is running. Keep all
-                    // cancellation, teardown, and profile writes confined.
-                    connectJob?.cancel()
-                    teardown()
-                    profile = p
-                    connectJob = scope.launch { connectWithRetry(p, resumed = false) }
+                val raw = intent.getStringExtra(EXTRA_PROFILE)
+                if (raw != null) {
+                    val p = Profile.fromJson(JSONObject(raw))
+                    startAsForeground("Connecting… ${p.name}")
+                    scope.launch { replaceConnectCycle(p) }
+                } else {
+                    startPersistedConnect()
                 }
             }
-            ACTION_DISCONNECT -> scope.launch { disconnect() }
+            ACTION_DISCONNECT -> {
+                scope.launch { disconnect() }
+                return START_NOT_STICKY
+            }
+            else -> startPersistedConnect()
         }
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    /**
+     * Android's always-on lifecycle may start the service with a null intent or
+     * without our app-authored extra, after boot or process death. ProfilesStore
+     * is process-independent and can load directly without MainActivity.
+     */
+    private fun startPersistedConnect() {
+        startAsForeground("Connecting…")
+        scope.launch {
+            ProfilesStore.load(applicationContext)
+            // load() selects the persisted current id and already falls back to
+            // the first profile when that selection is missing or stale.
+            val p = ProfilesStore.current()
+            if (p == null) {
+                val reason = "No saved profile is available for always-on VPN"
+                VpnController.update(VpnState.Failed(reason))
+                notify(reason)
+                stopSelf()
+                return@launch
+            }
+            notify("Connecting… ${p.name}")
+            replaceConnectCycle(p)
+        }
+    }
+
+    /** Runs only on the service's confined dispatcher. */
+    private fun replaceConnectCycle(p: Profile) {
+        // A new connect intent (profile switch, manual retry after Failed, or
+        // always-on restart) supersedes whatever cycle is running.
+        connectJob?.cancel()
+        teardown()
+        profile = p
+        connectJob = scope.launch { connectWithRetry(p, resumed = false) }
     }
 
     /** Runs only on the service's confined dispatcher. */
