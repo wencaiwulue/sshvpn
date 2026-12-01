@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -18,7 +20,10 @@ android {
     }
 
     // signing: keystore.properties (not committed) when present, else debug
-    val ksProps = java.util.Properties()
+    // NB: an import is required — the bare `java.util.Properties()` from the
+    // brief does not compile in .kts, where `java` collides with the project's
+    // java extension inside the android block.
+    val ksProps = Properties()
     val ksFile = rootProject.file("keystore.properties")
     if (ksFile.exists()) {
         ksFile.inputStream().use { ksProps.load(it) }
