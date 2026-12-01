@@ -3,16 +3,19 @@
 package tun
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.zx2c4.com/wireguard/device"
 )
 
-// This source assertion complements the invalid-fd behavioral test: an ordinary
-// pipe is not a TUN, so the test cannot observe the packet-format difference.
-// Pin the constructor choice to the dependency source's explicit nopi=true.
-func TestAndroidFileConnUsesNoPIConstructor(t *testing.T) {
+// This source assertion complements behavioral tests: an ordinary pipe is not
+// a TUN, so constructor failure cannot observe the packet-format difference.
+// Pin our small raw-IP adapter to the reference constructor's explicit nopi=true.
+func TestAndroidFileConnMatchesPinnedNoPISemantics(t *testing.T) {
 	if _, err := NewFileConn(-1, 1500); err == nil {
 		t.Fatal("expected error for fd -1 on linux/android path")
 	}
@@ -35,5 +38,46 @@ func TestAndroidFileConnUsesNoPIConstructor(t *testing.T) {
 	}
 	if !strings.Contains(constructor, "nopi:    true") {
 		t.Fatal("pinned CreateUnmonitoredTUNFromFD no longer explicitly sets nopi=true")
+	}
+}
+
+// Exercise the actual adapter I/O with the same offset used by tunConn. PI
+// implementations would add four bytes on Write and discard four on Read.
+func TestNoPIFileDeviceUsesRawIPAtTransportOffset(t *testing.T) {
+	offset := device.MessageTransportHeaderSize
+	payload := []byte{0x45, 0, 0, 20, 1, 2, 3, 4}
+
+	readSide, writeSide, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &noPIFileDevice{tunFile: writeSide}
+	framed := make([]byte, offset+len(payload))
+	copy(framed[offset:], payload)
+	if n, err := writer.Write(framed, offset); err != nil || n != len(payload) {
+		t.Fatalf("raw Write() = %d, %v; want %d, nil", n, err, len(payload))
+	}
+	got := make([]byte, len(payload)+4)
+	n, err := readSide.Read(got)
+	if err != nil || !bytes.Equal(got[:n], payload) {
+		t.Fatalf("wire bytes = %v, %v; want raw IP %v", got[:n], err, payload)
+	}
+	readSide.Close()
+	writeSide.Close()
+
+	readSide, writeSide, err = os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readSide.Close()
+	defer writeSide.Close()
+	reader := &noPIFileDevice{tunFile: readSide}
+	if _, err := writeSide.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	got = make([]byte, offset+len(payload)+4)
+	n, err = reader.Read(got, offset)
+	if err != nil || n != len(payload) || !bytes.Equal(got[offset:offset+n], payload) {
+		t.Fatalf("raw Read() = %d, %v, bytes %v; want %d, nil, %v", n, err, got[:offset+n], len(payload), payload)
 	}
 }
