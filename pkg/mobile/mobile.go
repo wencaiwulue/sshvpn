@@ -28,6 +28,11 @@ type MobileConfig struct {
 	Mode     string // "global" | "pac"
 	Pac      string
 	Port     int32
+	// MTU is the gVisor link MTU (0 → 1500). Set it to the same value the
+	// app gave VpnService.Builder.setMtu: frames larger than the device MTU
+	// are dropped silently by the kernel. The TUN device MTU itself is the
+	// mtu parameter of Start, passed through unchanged.
+	MTU int32
 }
 
 // SocketProtector excludes sockets from the VPN. Implemented on the Kotlin
@@ -91,6 +96,8 @@ func (e *Engine) Prepare(cfg MobileConfig, p SocketProtector) ([]string, error) 
 		Mode: cfg.Mode,
 		PAC:  cfg.Pac,
 		Port: int(cfg.Port),
+		// 0 or negative → the engine's 1500 default (engine.Prepare).
+		MTU: int(cfg.MTU),
 	}
 	var prot engine.SocketProtector
 	if p != nil {
@@ -106,8 +113,10 @@ func (e *Engine) Prepare(cfg MobileConfig, p SocketProtector) ([]string, error) 
 }
 
 // Start converts the VpnService fd into a TUN conn and runs the engine.
-// Non-blocking: terminal state is delivered via l.OnDisconnected. The conn
-// is owned by this Engine and closed when the run ends.
+// mtu is the TUN device MTU (fed to NewFileConn as before); the gVisor link
+// MTU comes from MobileConfig.MTU. Non-blocking: terminal state is delivered
+// via l.OnDisconnected. The conn is owned by this Engine and closed when the
+// run ends.
 func (e *Engine) Start(fd int32, mtu int32, l EventListener) error {
 	if fd < 0 {
 		return fmt.Errorf("invalid tun fd %d", fd)

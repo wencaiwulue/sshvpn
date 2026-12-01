@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/yamux"
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/wencaiwulue/sship/pkg/config"
 	"github.com/wencaiwulue/sship/pkg/ssh"
 )
 
@@ -229,6 +230,39 @@ func TestEngineStopStillReportsCanceledWhenLinkDies(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Done did not fire after Stop")
+	}
+}
+
+// TestEngineMTUReachesLinkEndpoint pins the M4 plumbing end-to-end inside
+// the engine: Config.MTU (not a hard-coded constant) is what the gVisor
+// stack sees as the link MTU. The CLI passes config.DefaultMTU (1451) — the
+// value the endpoint used to return unconditionally — while mobile can pass
+// the VpnService MTU (e.g. 1280) so gVisor never emits frames the kernel
+// drops silently.
+func TestEngineMTUReachesLinkEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mtu  int
+		want uint32
+	}{
+		{"non-default", 1280, 1280},
+		{"cli value", config.DefaultMTU, uint32(config.DefaultMTU)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTestEngine(t, newDeadConn(), tc.mtu)
+			t.Cleanup(func() {
+				e.Stop()
+				<-e.Done()
+			})
+			// Assert while the run is live: run() closes the stack on exit.
+			info, ok := e.stack.NICInfo()[1]
+			if !ok {
+				t.Fatal("NIC 1 missing from stack")
+			}
+			if info.MTU != tc.want {
+				t.Fatalf("gVisor link MTU = %d, want %d", info.MTU, tc.want)
+			}
+		})
 	}
 }
 

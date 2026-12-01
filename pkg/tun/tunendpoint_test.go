@@ -192,3 +192,19 @@ func TestTunEndpointDeadFiresOnPumpExit(t *testing.T) {
 		t.Fatal("dead channel did not close after the write pump died")
 	}
 }
+
+// TestTunEndpointMTUFromConstructor pins the M4 plumbing at the tun layer:
+// the endpoint's MTU() must report the caller-supplied value (the engine's
+// Config.MTU / the VpnService MTU), not a hard-coded constant — gVisor sizes
+// its segments from it, and oversized frames are dropped silently by the
+// kernel.
+func TestTunEndpointMTUFromConstructor(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, mtu := range []uint32{1280, 1451, 1500} {
+		ep, _ := NewTunEndpoint(ctx, newErrConn(), mtu)
+		if got := ep.MTU(); got != mtu {
+			t.Fatalf("MTU() = %d, want %d", got, mtu)
+		}
+	}
+}

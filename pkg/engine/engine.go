@@ -32,7 +32,7 @@ type Config struct {
 	Mode string // "global" | "pac" ("" means "global")
 	PAC  string // PAC path or URL when Mode == "pac"
 	Port int    // server loopback port (<= 0 → config.DefaultPort)
-	MTU  int    // 0 → 1500
+	MTU  int    // gVisor link MTU (0 → 1500); the CLI passes config.DefaultMTU
 }
 
 // Engine drives the sship data plane. Lifecycle:

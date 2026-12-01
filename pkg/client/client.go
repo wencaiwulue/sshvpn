@@ -27,7 +27,11 @@ func Connect(ctx context.Context, cfg *config.ClientConfig) error {
 		Mode: cfg.Mode,
 		PAC:  cfg.PAC,
 		Port: cfg.Port,
-		MTU:  1500,
+		// gVisor link MTU. The endpoint now takes its MTU from the
+		// config instead of hard-coding the constant, so the CLI must
+		// pass it explicitly to keep the pre-engine value (1451) — the
+		// TUN device itself is still created at 1500 below.
+		MTU: config.DefaultMTU,
 	}, nil); err != nil {
 		return err
 	}
