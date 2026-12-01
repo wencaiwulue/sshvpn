@@ -55,6 +55,7 @@ jobs:
         run: make android
         env:
           VERSION_NAME_OVERRIDE: ${{ github.ref_name }}
+          VERSION_CODE_OVERRIDE: ${{ github.run_number }}
 
       - name: Verify arm64-only AAR
         run: |
@@ -64,6 +65,13 @@ jobs:
             echo "AAR contains a non-arm64 native ABI" >&2
             exit 1
           fi
+
+      - name: Verify APK version metadata
+        run: |
+          APK=$(find android/app/build/outputs/apk/release -name '*.apk' -print -quit)
+          AAPT=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
+          "$AAPT" dump badging "$APK" | grep -q "versionCode='${{ github.run_number }}'"
+          "$AAPT" dump badging "$APK" | grep -q "versionName='${{ github.ref_name }}'"
 
       - name: Lint
         run: cd android && gradle lint -q

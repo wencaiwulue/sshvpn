@@ -132,7 +132,13 @@ jobs:
             echo "AAR contains a non-arm64 native ABI" >&2
             exit 1
           fi
-          cd android && gradle assembleRelease -PversionNameOverride="${{ github.event.inputs.tag }}"
+          gradle -p android assembleRelease \
+            -PversionNameOverride="${{ github.event.inputs.tag }}" \
+            -PversionCodeOverride="${{ github.run_number }}"
+          APK=$(find android/app/build/outputs/apk/release -name '*.apk' -print -quit)
+          AAPT=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
+          "$AAPT" dump badging "$APK" | grep -q "versionCode='${{ github.run_number }}'"
+          "$AAPT" dump badging "$APK" | grep -q "versionName='${{ github.event.inputs.tag }}'"
 
       - name: Prepare signed release asset
         if: steps.keystore.outputs.signed == 'true'

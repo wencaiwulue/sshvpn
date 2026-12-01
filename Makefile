@@ -99,7 +99,7 @@ android:
 	ANDROID_HOME=$${ANDROID_HOME:-$$HOME/Library/Android/sdk} \
 	ANDROID_NDK_HOME=$${ANDROID_NDK_HOME:-$$(ls -d $${ANDROID_HOME:-$$HOME/Library/Android/sdk}/ndk/* 2>/dev/null | sort -V | tail -1)} \
 	go tool gomobile bind -target=android/arm64 -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
-	cd android && gradle assembleDebug assembleRelease $${VERSION_NAME_OVERRIDE:+-PversionNameOverride=$$VERSION_NAME_OVERRIDE}
+	cd android && gradle assembleDebug assembleRelease $${VERSION_NAME_OVERRIDE:+-PversionNameOverride=$$VERSION_NAME_OVERRIDE} $${VERSION_CODE_OVERRIDE:+-PversionCodeOverride=$$VERSION_CODE_OVERRIDE}
 # ---------android app-----------
 
 # ---------e2e-----------
