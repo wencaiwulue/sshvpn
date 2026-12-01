@@ -24,6 +24,11 @@ type TunnelDialer func(ctx context.Context) (net.Conn, error)
 // DirectDialer dials a flow target locally (PAC DIRECT path). nil means
 // "use the default net.DialTimeout". The engine injects a
 // VPN-protecting dialer on Android so direct flows bypass the VPN.
+//
+// For "udp" dials the returned conn MUST be a *net.UDPConn: the direct UDP
+// path (serveUDPConn) uses the type to pick native, unframed datagram
+// semantics — a wrapped conn would silently get the tunnel's length-prefix
+// stream framing instead.
 type DirectDialer func(network, addr string) (net.Conn, error)
 
 // defaultDirectDial is the DirectDialer used when dd is nil: today's

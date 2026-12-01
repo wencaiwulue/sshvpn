@@ -1,63 +1,43 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net"
 
 	"github.com/miekg/dns"
 	log "github.com/sirupsen/logrus"
-	gossh "golang.org/x/crypto/ssh"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
 	"github.com/wencaiwulue/sship/pkg/config"
 	pkgdns "github.com/wencaiwulue/sship/pkg/dns"
-	"github.com/wencaiwulue/sship/pkg/mode"
-	"github.com/wencaiwulue/sship/pkg/netstack"
-	"github.com/wencaiwulue/sship/pkg/ssh"
+	"github.com/wencaiwulue/sship/pkg/engine"
 	"github.com/wencaiwulue/sship/pkg/tun"
 	"github.com/wencaiwulue/sship/pkg/util"
 )
 
-// Connect brings up the VPN: SSH dial -> tunnel -> TUN -> gVisor stack.
+// Connect brings up the VPN: engine.Prepare (SSH, remote DNS, router,
+// tunnel) → TUN + local DNS (CLI bootstrap) → engine.Start (gVisor stack +
+// forwarders) → wait for ctx or tunnel death.
 func Connect(ctx context.Context, cfg *config.ClientConfig) error {
-	// 1. SSH connection
-	sshClient, err := ssh.DialSshRemote(ctx, &cfg.SSH, nil)
-	if err != nil {
-		return fmt.Errorf("ssh dial: %w", err)
-	}
-	defer sshClient.Close()
+	e := engine.New()
 
-	// 2. remote DNS config
-	resolvConf, err := getDnsConfig(sshClient)
-	if err != nil {
+	// 1-4. SSH connection, remote resolv.conf, router, yamux tunnel
+	if err := e.Prepare(ctx, engine.Config{
+		SSH:  cfg.SSH,
+		Mode: cfg.Mode,
+		PAC:  cfg.PAC,
+		Port: cfg.Port,
+		MTU:  1500,
+	}, nil); err != nil {
 		return err
 	}
-
-	// 3. router (global or PAC)
-	var router netstack.Router
-	switch cfg.Mode {
-	case string(config.ProxyTypePAC):
-		pac, err := mode.Load(cfg.PAC)
-		if err != nil {
-			return fmt.Errorf("load PAC: %w", err)
-		}
-		router = pacRouter{pac: pac}
-	default:
-		router = globalRouter{}
-	}
-
-	// 4. tunnel (single yamux session over one direct-tcpip channel)
-	session, err := netstack.DialTunnel(sshClient, fmt.Sprintf("127.0.0.1:%d", cfg.Port))
-	if err != nil {
-		return err
-	}
-	defer session.Close()
-	dialer := func(ctx context.Context) (net.Conn, error) { return session.Open() }
+	// Release the SSH connection and tunnel if the CLI bootstrap below
+	// fails before Start (after Start the engine's Done() watcher owns
+	// teardown and Close is a no-op).
+	defer e.Close()
 
 	// 5. TUN device with routes for extra CIDRs and remote DNS servers
+	resolvConf := dnsConfigFromEngine(e)
 	tunConf, err := buildTunConf(cfg, resolvConf)
 	if err != nil {
 		return err
@@ -87,35 +67,31 @@ func Connect(ctx context.Context, cfg *config.ClientConfig) error {
 		}
 	}()
 
-	// 7. gVisor stack (create first, then attach handlers — the forwarder
-	// constructors need the stack, so handler wiring happens after creation)
-	endpoint := tun.NewTunEndpoint(ctx, tunConn, uint32(tunConf.MTU))
-	s, err := NewStack(ctx, endpoint)
-	if err != nil {
+	// 7. gVisor stack + forwarders run in the engine. DNS-answer route
+	// pinning is CLI-only (Android is full-tunnel via VpnService.Builder);
+	// it must be set before Start, which passes it to the UDP forwarder.
+	e.OnDNSAnswer = newDNSAnswerRouter(device.Name)
+	if err := e.Start(tunConn); err != nil {
 		return err
 	}
-	// Close the stack on exit. Stack.Close aborts the transport endpoints,
-	// which completes the forwarder handlers and closes the sockets they
-	// dialed for each flow; it does NOT remove the NIC or close the link
-	// endpoint. The TUN device itself is closed by the listener/tunConn
-	// defers above.
-	defer s.Close()
-	onAnswer := newDNSAnswerRouter(device.Name)
-	// nil DirectDialer: the CLI keeps the default local dialing
-	// (net.DialTimeout); the Android engine injects a protected dialer.
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, netstack.TCPForwarder(s, router, dialer, nil))
-	s.SetTransportProtocolHandler(udp.ProtocolNumber, netstack.UDPForwarder(s, router, dialer, nil, onAnswer))
-	go s.Wait()
 
 	log.Infof("sship is up, press ctrl-c to stop")
 
 	// 8. block until ctx done or tunnel death
 	select {
 	case <-ctx.Done():
+		e.Stop()
 		return ctx.Err()
-	case <-session.CloseChan():
-		return fmt.Errorf("tunnel closed")
+	case err := <-e.Done():
+		return err
 	}
+}
+
+// dnsConfigFromEngine rebuilds the miekg ClientConfig consumed by the CLI
+// bootstrap. Only Servers is read (by buildTunConf and pkgdns.Append/Remove);
+// the engine is the single source of the remote resolv.conf now.
+func dnsConfigFromEngine(e *engine.Engine) *dns.ClientConfig {
+	return &dns.ClientConfig{Servers: e.DnsServers()}
 }
 
 // buildTunConf builds the TUN device config: addresses per stack setting,
@@ -159,17 +135,4 @@ func buildTunConf(cfg *config.ClientConfig, resolvConf *dns.ClientConfig) (tun.C
 		c.Addr6 = addr6
 	}
 	return c, nil
-}
-
-// getDnsConfig reads and parses the remote host's /etc/resolv.conf.
-func getDnsConfig(sshClient *gossh.Client) (*dns.ClientConfig, error) {
-	stdout, errout, err := ssh.RemoteRun(sshClient, "cat /etc/resolv.conf", nil)
-	if err != nil {
-		return nil, fmt.Errorf("read remote resolv.conf: %w: %s", err, errout)
-	}
-	resolvConf, err := dns.ClientConfigFromReader(bytes.NewReader(stdout))
-	if err != nil {
-		return nil, fmt.Errorf("parse remote resolv.conf: %w", err)
-	}
-	return resolvConf, nil
 }

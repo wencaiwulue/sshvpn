@@ -1,8 +1,9 @@
-package client
+package engine
 
 import (
 	"context"
 	"fmt"
+	"net"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -14,13 +15,17 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/raw"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+
+	"github.com/wencaiwulue/sship/pkg/tun"
 )
 
-// NewStack creates the gVisor network stack attached to the TUN link
-// endpoint. Transport handlers are NOT wired here; the caller registers
+// newStack creates the gVisor network stack attached to tunConn via a TUN
+// link endpoint. Transport handlers are NOT wired here; the caller registers
 // netstack.TCPForwarder/UDPForwarder via SetTransportProtocolHandler after
-// the stack exists.
-func NewStack(ctx context.Context, tun stack.LinkEndpoint) (*stack.Stack, error) {
+// the stack exists. ctx is the run context: the link endpoint's pump
+// goroutines watch it to exit when the engine stops.
+func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stack.Stack, error) {
+	endpoint := tun.NewTunEndpoint(ctx, tunConn, mtu)
 	s := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
 			ipv4.NewProtocol,
@@ -51,7 +56,7 @@ func NewStack(ctx context.Context, tun stack.LinkEndpoint) (*stack.Stack, error)
 		},
 	})
 
-	s.CreateNICWithOptions(1, packetsocket.New(tun), stack.NICOptions{
+	s.CreateNICWithOptions(1, packetsocket.New(endpoint), stack.NICOptions{
 		Disabled: false,
 		Context:  ctx,
 	})

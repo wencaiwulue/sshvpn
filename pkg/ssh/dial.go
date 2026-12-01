@@ -123,6 +123,11 @@ func (conf SshConfig) JumpRecursion(ctx context.Context, stopChan <-chan struct{
 	if err != nil {
 		return nil, fmt.Errorf("parse SSH jump %q: %w: %w", conf.Jump, err, ErrSSHConfig)
 	}
+	// The jump host is the FIRST locally-dialed hop of the chain: it must
+	// inherit the parent's dialer so it is also VPN-protected on Android
+	// (the engine injects the protected dialer on the parent config).
+	// Dials from the bastion onwards run server-side and are unaffected.
+	sshConf.Dialer = conf.Dialer
 	var baseClient *gossh.Client
 	baseClient, err = DialSshRemote(ctx, sshConf, stopChan)
 	if err != nil {

@@ -54,6 +54,10 @@ func GetBastion(name string, defaultValue SshConfig) SshConfig {
 		conf.GSSAPIPassword = defaultValue.GSSAPIPassword
 		conf.GSSAPICacheFile = defaultValue.GSSAPICacheFile
 	}
+	// Inherit the parent's dialer so the first locally-dialed hop of a
+	// resolved ProxyJump chain is VPN-protected on Android (dials from the
+	// bastion onwards run server-side and are unaffected).
+	conf.Dialer = defaultValue.Dialer
 	return conf
 }
 

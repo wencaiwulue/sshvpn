@@ -16,8 +16,10 @@ type SshConfig struct {
 	GSSAPIPassword   string `yaml:"gssapi-password"`
 	GSSAPICacheFile  string `yaml:"gssapi-cache"`
 	// Dialer overrides the TCP dialer used for the primary SSH connection
-	// (the engine injects a VPN-protecting dialer on Android). Jump dials run
-	// on the bastion and are not affected. Not serialized.
+	// (the engine injects a VPN-protecting dialer on Android). Configs
+	// synthesized for the first locally-dialed hop of a jump/alias chain
+	// inherit it; dials from a bastion onwards run server-side and are not
+	// affected. Not serialized.
 	Dialer *net.Dialer `yaml:"-"`
 }
 

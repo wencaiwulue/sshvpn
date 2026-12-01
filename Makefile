@@ -97,7 +97,7 @@ test-e2e:
 	fi
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) go build -o $(OUTPUT_DIR)/sship ${FOLDER}
 	cd e2e && docker compose up -d --build
-	go test -tags e2e -v ./e2e/ -count=1; rc=$$?; cd e2e && docker compose down -v; exit $$rc
+	go test -tags e2e -v ./e2e/ ./pkg/engine/ -count=1; rc=$$?; cd e2e && docker compose down -v; exit $$rc
 
 .PHONY: smoke-test
 smoke-test:
