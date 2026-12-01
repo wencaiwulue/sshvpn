@@ -83,6 +83,21 @@ sship-android-arm64:
 	CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship ${FOLDER}
 	chmod +x $(OUTPUT_DIR)/sship
 # ---------android-----------
+
+# ---------android app-----------
+# Requires a local Android SDK (ANDROID_HOME) with NDK, gomobile on PATH.
+# CI (.github/workflows/android.yml) is the authoritative gate; local is
+# convenience.
+.PHONY: android
+android:
+	@test -n "$${ANDROID_HOME:-$$(ls -d ~/Library/Android/sdk 2>/dev/null)}" || { echo "ANDROID_HOME not set and no ~/Library/Android/sdk — see .github/workflows/android.yml for the CI build"; exit 1; }
+	mkdir -p android/app/libs
+	ANDROID_HOME=$${ANDROID_HOME:-$$HOME/Library/Android/sdk} \
+	ANDROID_NDK_HOME=$${ANDROID_NDK_HOME:-$$(ls -d $${ANDROID_HOME:-$$HOME/Library/Android/sdk}/ndk/* 2>/dev/null | sort -V | tail -1)} \
+	gomobile bind -target=android -androidapi=26 -o android/app/libs/sship.aar ./pkg/mobile
+	cd android && gradle assembleDebug assembleRelease
+# ---------android app-----------
+
 # ---------e2e-----------
 # Architecture of the docker engine the containers will run on (amd64 in CI,
 # arm64 on Apple Silicon Docker Desktop). The server binary mounted into the
