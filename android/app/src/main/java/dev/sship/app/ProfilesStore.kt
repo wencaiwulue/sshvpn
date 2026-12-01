@@ -18,22 +18,42 @@ object ProfilesStore {
     val currentId: StateFlow<String?> = _currentId
 
     private fun file(ctx: Context) = java.io.File(ctx.filesDir, "profiles.json")
+    private fun currentFile(ctx: Context) = java.io.File(ctx.filesDir, "current_profile")
 
     suspend fun load(ctx: Context) = mutex.withLock {
         withContext(Dispatchers.IO) {
             val f = file(ctx)
+            // A truncated or otherwise corrupt profiles.json (crash mid-write,
+            // full disk) must not crash the app: fall back to no profiles.
             val list = if (f.exists()) {
-                val arr = JSONArray(f.readText())
-                (0 until arr.length()).map { Profile.fromJson(arr.getJSONObject(it)) }
+                try {
+                    val arr = JSONArray(f.readText())
+                    (0 until arr.length()).map { Profile.fromJson(arr.getJSONObject(it)) }
+                } catch (e: org.json.JSONException) {
+                    emptyList()
+                }
             } else emptyList()
+            // Restore the persisted selection; an empty or stale id falls
+            // back to the first profile.
+            val saved = runCatching { currentFile(ctx).readText().trim() }.getOrNull()
             _profiles.value = list
-            _currentId.value = list.firstOrNull()?.id
+            _currentId.value = list.firstOrNull { it.id == saved }?.id ?: list.firstOrNull()?.id
         }
     }
 
     suspend fun save(ctx: Context, list: List<Profile>) = mutex.withLock {
         withContext(Dispatchers.IO) {
-            file(ctx).writeText(list.toJsonArray().toString())
+            // Atomic: write a sibling temp file then rename, so a crash
+            // mid-write can never truncate profiles.json.
+            val payload = list.toJsonArray().toString()
+            val tmp = java.io.File(ctx.filesDir, "profiles.json.tmp")
+            tmp.writeText(payload)
+            if (!tmp.renameTo(file(ctx))) {
+                // Same directory, so rename should not fail — but do not
+                // lose the save if it somehow does.
+                file(ctx).writeText(payload)
+                tmp.delete()
+            }
             _profiles.value = list
         }
     }
@@ -48,7 +68,7 @@ object ProfilesStore {
     suspend fun setCurrent(ctx: Context, id: String?) = mutex.withLock {
         _currentId.value = id
         withContext(Dispatchers.IO) {
-            java.io.File(ctx.filesDir, "current_profile").writeText(id ?: "")
+            currentFile(ctx).writeText(id ?: "")
         }
     }
 
