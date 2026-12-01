@@ -20,20 +20,30 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.sship.mobile.Mobile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun LogsScreen() {
     val clipboard = LocalClipboardManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var logs by remember { mutableStateOf("") }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            // GetLogs is a package-level Go function; gobind exposes it on the
-            // generated Mobile class using lowerCamelCase.
-            logs = Mobile.getLogs()
-            delay(2_000)
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                // GetLogs is a package-level Go function; gobind exposes it on
+                // the generated Mobile class using lowerCamelCase. Keep the
+                // locking/JNI/string-copy work off the UI dispatcher.
+                val snapshot = withContext(Dispatchers.IO) { Mobile.getLogs() }
+                logs = snapshot
+                delay(2_000)
+            }
         }
     }
 

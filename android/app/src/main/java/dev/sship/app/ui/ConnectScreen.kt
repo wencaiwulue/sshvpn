@@ -1,5 +1,9 @@
 package dev.sship.app.ui
 
+import android.app.Activity
+import android.net.VpnService
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -11,24 +15,55 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.sship.app.Profile
 import dev.sship.app.ProfilesStore
 import dev.sship.app.VpnController
 import dev.sship.app.VpnState
+import kotlinx.coroutines.delay
 
 @Composable
 fun ConnectScreen() {
     val context = LocalContext.current
-    val state by VpnController.state.collectAsState()
-    val profiles by ProfilesStore.profiles.collectAsState()
-    val currentId by ProfilesStore.currentId.collectAsState()
-    val current = profiles.firstOrNull { it.id == currentId } ?: profiles.firstOrNull()
+    val state by VpnController.state.collectAsStateWithLifecycle()
+    val profiles by ProfilesStore.profiles.collectAsStateWithLifecycle()
+    val currentId by ProfilesStore.currentId.collectAsStateWithLifecycle()
+    // ProfilesStore.load owns any first-profile fallback. Do not conceal a
+    // missing selection with a second, potentially disagreeing policy here.
+    val current = profiles.firstOrNull { it.id == currentId }
+    var pendingProfile by remember { mutableStateOf<Profile?>(null) }
+
+    val consentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val approved = pendingProfile
+        pendingProfile = null
+        if (result.resultCode == Activity.RESULT_OK && approved != null) {
+            VpnController.connect(context, approved)
+        }
+    }
+
+    fun connectWithConsent(profile: Profile) {
+        val consentIntent = VpnService.prepare(context)
+        if (consentIntent == null) {
+            // Consent was granted previously.
+            VpnController.connect(context, profile)
+        } else {
+            // Keep the exact requested profile until Android returns a result.
+            pendingProfile = profile
+            consentLauncher.launch(consentIntent)
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -46,8 +81,18 @@ fun ConnectScreen() {
         }
         Text(headline, fontSize = 18.sp)
 
-        (state as? VpnState.Connected)?.let { connected ->
-            val minutes = (System.currentTimeMillis() - connected.since) / 60_000
+        val connected = state as? VpnState.Connected
+        var now by remember { mutableStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(connected) {
+            if (connected != null) {
+                while (true) {
+                    now = System.currentTimeMillis()
+                    delay(30_000)
+                }
+            }
+        }
+        connected?.let {
+            val minutes = (now - it.since).coerceAtLeast(0) / 60_000
             Text("$minutes min", fontSize = 14.sp)
         }
 
@@ -77,12 +122,13 @@ fun ConnectScreen() {
                     Text("Disconnect")
                 }
             }
-            else -> {
+            VpnState.Disconnected,
+            is VpnState.Failed -> {
                 // The activity is foreground for button callbacks, so Android 12+
-                // permits VpnController's startService call.
+                // permits VpnController's startService call after consent.
                 Button(
-                    enabled = current != null,
-                    onClick = { current?.let { VpnController.connect(context, it) } },
+                    enabled = current != null && pendingProfile == null,
+                    onClick = { current?.let(::connectWithConsent) },
                 ) {
                     Text("Connect")
                 }
@@ -92,8 +138,8 @@ fun ConnectScreen() {
         if (state is VpnState.Failed) {
             Spacer(Modifier.height(16.dp))
             OutlinedButton(
-                enabled = current != null,
-                onClick = { current?.let { VpnController.connect(context, it) } },
+                enabled = current != null && pendingProfile == null,
+                onClick = { current?.let(::connectWithConsent) },
             ) {
                 Text("Retry")
             }
