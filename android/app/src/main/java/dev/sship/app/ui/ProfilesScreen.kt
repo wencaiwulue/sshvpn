@@ -2,6 +2,7 @@ package dev.sship.app.ui
 
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,11 +43,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.sship.app.Profile
 import dev.sship.app.ProfilesStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -77,23 +84,78 @@ private val ImportedKeyPathsStateSaver = Saver<MutableState<Set<String>>, ArrayL
     restore = { saved -> mutableStateOf(saved.toSet()) },
 )
 
+class ProfilesViewModel : ViewModel() {
+    data class EditorSaveState(val saving: Boolean = false, val completed: Boolean = false)
+    data class ErrorMessage(val id: Long, val text: String)
+
+    private val _saveStates = MutableStateFlow<Map<String, EditorSaveState>>(emptyMap())
+    val saveStates: StateFlow<Map<String, EditorSaveState>> = _saveStates
+
+    private val _errorMessages = MutableStateFlow<List<ErrorMessage>>(emptyList())
+    val errorMessages: StateFlow<List<ErrorMessage>> = _errorMessages
+    private var nextErrorId = 0L
+
+    fun beginSave(editorId: String): Boolean {
+        val state = _saveStates.value[editorId]
+        if (state?.saving == true || state?.completed == true) return false
+        _saveStates.update { it + (editorId to EditorSaveState(saving = true)) }
+        return true
+    }
+
+    fun completeSave(editorId: String, result: Result<Unit>) {
+        _saveStates.update { states ->
+            if (result.isSuccess) {
+                states + (editorId to EditorSaveState(completed = true))
+            } else {
+                states - editorId
+            }
+        }
+        result.exceptionOrNull()?.let { reportError(it, "Could not save profile") }
+    }
+
+    fun acknowledgeSave(editorId: String) {
+        _saveStates.update { it - editorId }
+    }
+
+    fun reportError(error: Throwable, fallback: String) {
+        val message = ErrorMessage(++nextErrorId, error.message ?: fallback)
+        _errorMessages.update { it + message }
+    }
+
+    fun errorShown(id: Long) {
+        _errorMessages.update { messages -> messages.filterNot { it.id == id } }
+    }
+}
+
 @Composable
 fun ProfilesScreen() {
     val context = LocalContext.current
+    val profilesViewModel: ProfilesViewModel = viewModel(
+        viewModelStoreOwner = LocalActivity.current ?: error("ProfilesScreen requires an activity"),
+    )
     val profiles by ProfilesStore.profiles.collectAsStateWithLifecycle()
     val currentId by ProfilesStore.currentId.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val saveStates by profilesViewModel.saveStates.collectAsStateWithLifecycle()
+    val errorMessages by profilesViewModel.errorMessages.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val editorState = rememberSaveable(saver = EditorIntentStateSaver) {
         mutableStateOf<EditorIntent?>(null)
     }
     var editing by editorState
-    var saving by remember(editing?.id) { mutableStateOf(false) }
-    var saveError by remember(editing?.id) { mutableStateOf<String?>(null) }
     var deletingIds by remember { mutableStateOf(setOf<String>()) }
 
+    val nextError = errorMessages.firstOrNull()
+    LaunchedEffect(nextError?.id) {
+        if (nextError != null) {
+            // Keep the error queued until its Snackbar is dismissed. If this
+            // destination is disposed, the next composition can deliver it.
+            snackbarHostState.showSnackbar(nextError.text)
+            profilesViewModel.errorShown(nextError.id)
+        }
+    }
+
     fun showStorageError(error: Throwable, fallback: String) {
-        scope.launch { snackbarHostState.showSnackbar(error.message ?: fallback) }
+        profilesViewModel.reportError(error, fallback)
     }
 
     Scaffold(
@@ -155,6 +217,17 @@ fun ProfilesScreen() {
     }
 
     editing?.let { intent ->
+        val saveState = saveStates[intent.id]
+        val saving = saveState?.saving == true
+        val saveCompleted = saveState?.completed == true
+        LaunchedEffect(intent.id, saveCompleted) {
+            if (saveCompleted) {
+                // Completion lives in the activity ViewModel, so a recreated
+                // composition closes the restored editor instead of resaving it.
+                editing = null
+                profilesViewModel.acknowledgeSave(intent.id)
+            }
+        }
         // If another accepted mutation deleted an edited record, retain the
         // dialog so Save returns a structured not-found error instead of
         // silently recreating that record.
@@ -167,27 +240,17 @@ fun ProfilesScreen() {
         ProfileEditor(
             initial = initial,
             isNew = intent.isNew,
-            saving = saving,
-            saveError = saveError,
+            saving = saving || saveCompleted,
             onDismiss = {
-                if (!saving) {
+                if (!saving && !saveCompleted) {
                     editing = null
-                    saveError = null
                 }
             },
             onSave = { updated, markKeyCommitted ->
-                if (saving) return@ProfileEditor
-                saving = true
-                saveError = null
+                if (!profilesViewModel.beginSave(intent.id)) return@ProfileEditor
                 val onComplete: (Result<Unit>) -> Unit = { result ->
-                    saving = false
-                    result.fold(
-                        onSuccess = {
-                            markKeyCommitted()
-                            editing = null
-                        },
-                        onFailure = { saveError = it.message ?: "Could not save profile" },
-                    )
+                    profilesViewModel.completeSave(intent.id, result)
+                    if (result.isSuccess) markKeyCommitted()
                 }
                 if (intent.isNew) {
                     ProfilesStore.add(context, updated, onComplete)
@@ -204,7 +267,6 @@ fun ProfileEditor(
     initial: Profile,
     isNew: Boolean,
     saving: Boolean,
-    saveError: String?,
     onDismiss: () -> Unit,
     onSave: (Profile, () -> Unit) -> Unit,
 ) {
@@ -284,9 +346,6 @@ fun ProfileEditor(
                     }
                 }
                 keyImportError?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error)
-                }
-                saveError?.let {
                     Text(it, color = MaterialTheme.colorScheme.error)
                 }
                 Row {

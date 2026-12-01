@@ -192,18 +192,66 @@ object ProfilesStore {
         }
     }
 
+    /**
+     * Durability invariant: either the whole operation is durable, or neither
+     * file changes. Backups let a failed second rename roll the first one back.
+     */
     private fun writeProfilesAndCurrent(ctx: Context, list: List<Profile>, id: String?) {
+        val profilesFile = file(ctx)
+        val currentFile = currentFile(ctx)
+        val profilesBackup = File(ctx.filesDir, "profiles.json.bak")
+        val currentBackup = File(ctx.filesDir, "current_profile.bak")
         val profilesTmp = File(ctx.filesDir, "profiles.json.tmp")
         val currentTmp = File(ctx.filesDir, "current_profile.tmp")
+        var profilesBackupPrepared = false
+        var currentBackupPrepared = false
+        var committed = false
         try {
+            createBackup(profilesFile, profilesBackup)
+            profilesBackupPrepared = true
+            createBackup(currentFile, currentBackup)
+            currentBackupPrepared = true
             // Stage both payloads before replacing either durable file.
             profilesTmp.writeText(list.toJsonArray().toString())
             currentTmp.writeText(id ?: "")
-            replaceStagedFile(profilesTmp, file(ctx))
-            replaceStagedFile(currentTmp, currentFile(ctx))
+            replaceStagedFile(profilesTmp, profilesFile)
+            replaceStagedFile(currentTmp, currentFile)
+            committed = true
+        } catch (e: Exception) {
+            try {
+                if (profilesBackupPrepared) restoreBackup(profilesBackup, profilesFile)
+                if (currentBackupPrepared) restoreBackup(currentBackup, currentFile)
+            } catch (rollbackError: Exception) {
+                e.addSuppressed(rollbackError)
+            }
+            throw e
         } finally {
             profilesTmp.delete()
             currentTmp.delete()
+            if (committed) {
+                profilesBackup.delete()
+                currentBackup.delete()
+            }
+        }
+    }
+
+    private fun createBackup(target: File, backup: File) {
+        if (target.exists()) {
+            target.copyTo(backup, overwrite = true)
+        } else if (backup.exists() && !backup.delete()) {
+            // An absent backup records that the target did not exist; never let
+            // a stale backup turn rollback into a resurrection of old data.
+            throw IOException("Could not clear stale backup ${backup.name}")
+        }
+    }
+
+    private fun restoreBackup(backup: File, target: File) {
+        if (backup.exists()) {
+            // Restore by same-directory rename as well; a failed rollback must
+            // not truncate the only complete copy of the previous state.
+            replaceStagedFile(backup, target)
+        } else if (target.exists() && !target.delete()) {
+            throw IOException("Could not remove new file ${target.name} during rollback")
         }
     }
 
