@@ -15,6 +15,10 @@ build-check artifact and is not installable.
   It should differ from the device's normal mobile/Wi-Fi egress IP.
 - [ ] Select PAC mode with an IP-based PAC. Confirm that a `DIRECT` rule reaches
   a local-network host while other traffic still egresses through the server.
+- [ ] While a profile is still dialing SSH or reading remote DNS, tap
+  **Disconnect** (or select and connect a different profile). Confirm the old
+  attempt is cancelled promptly, its SSH session closes, and no stale Connected
+  event or old-profile tunnel appears afterward.
 - [ ] Turn airplane mode on and off. The app shows **Reconnecting**, then
   **Connected**. A persistent retriable failure stops after at most five
   reconnect attempts and shows **Failed** for manual retry.

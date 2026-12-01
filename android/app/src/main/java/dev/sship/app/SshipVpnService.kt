@@ -24,6 +24,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
 
@@ -57,11 +58,11 @@ class SshipVpnService : VpnService() {
         private const val REASON_STOPPED = "stopped"
     }
 
-    // Confined dispatcher: engine/tunFd/profile are touched from the
-    // connect loop, from teardown, and from the Go event callbacks.
-    // limitedParallelism(1) serializes all of them without a mutex; the
-    // blocking JNI calls (prepare's SSH dial) run on Default-pool threads
-    // that blocking bridge calls hand off to.
+    // Confined dispatcher: engine/profile are touched from the connect loop,
+    // teardown, and Go event callbacks. limitedParallelism(1) serializes all
+    // state transitions. Blocking JNI prepare calls run on Dispatchers.IO so
+    // Disconnect/replacement Connect can run here and Stop the published
+    // engine immediately rather than queueing behind SSH setup.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
 
     private var engine: Engine? = null
@@ -178,11 +179,21 @@ class SshipVpnService : VpnService() {
     private suspend fun connectOnce(p: Profile): Exception? {
         VpnController.update(VpnState.Preparing(p.name))
         val eng = Engine()
+        // Publish before the blocking bridge call: disconnect/revoke and a
+        // replacement profile must be able to Stop this exact engine. The
+        // engine reference is this cycle's stale-result token.
+        engine = eng
         var fd: ParcelFileDescriptor? = null
         try {
-            val dns = eng.prepare(mobileConfig(p), protector)
-            // A superseded/cancelled cycle must not proceed to establish.
+            val dns = withContext(Dispatchers.IO) {
+                eng.prepare(mobileConfig(p), protector)
+            }
+            // A superseded/cancelled cycle must not proceed to establish,
+            // even if Prepare returned successfully after Stop was requested.
             currentCoroutineContext().ensureActive()
+            if (engine !== eng || profile != p) {
+                throw CancellationException("VPN connect cycle superseded")
+            }
             VpnController.update(VpnState.Connecting(p.name))
             val builder = Builder()
                 .setSession("sship")
@@ -237,6 +248,7 @@ class SshipVpnService : VpnService() {
         // Idempotent: cancels the session context (aborts an in-flight
         // dial) and releases partially-prepared SSH/tunnel resources.
         eng.stop()
+        if (engine === eng) engine = null
         runCatching { fd?.close() }
     }
 
