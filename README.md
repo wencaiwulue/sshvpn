@@ -261,7 +261,10 @@ SSH passwords and imported keys are stored in app-private storage, not in a
 hardware-backed keystore. Anyone who gains access to that data on an unlocked
 or compromised device can recover the credentials; this is the same general
 credential-at-rest exposure as the CLI's plaintext `0600` YAML file, not a
-defense against device compromise.
+defense against device compromise. Android cloud backup and device-to-device
+transfer are disabled for the entire app (`android:allowBackup="false"`), so
+profiles, passwords, PAC files, and private keys are never copied by those
+mechanisms.
 
 For release validation on a real device, follow the
 [Android smoke checklist](docs/android-smoke-checklist.md).
