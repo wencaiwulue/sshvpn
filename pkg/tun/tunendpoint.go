@@ -90,7 +90,12 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				bb := read.ToView().AsSlice()
 				_, err := e.tun.Write(bb)
 				if err != nil {
-					log.Fatalf("[TUN] Fatal: failed to write data to tun device: %v", err)
+					// The TUN conn can be closed under us (e.g. Android
+					// closing the VpnService fd). The data path must never
+					// take the process down (v1.1.0 spec: no log.Fatal in
+					// the data path) — log and stop the pump.
+					log.Errorf("[TUN] failed to write data to tun device: %v", err)
+					return
 				}
 			}
 		}()
@@ -106,7 +111,11 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				if err != nil {
 					// if context is still going
 					if e.ctx.Err() == nil {
-						log.Fatalf("[TUN]: read from tun failed: %v", err)
+						// The TUN conn was closed under us while the engine
+						// was still running (e.g. Android revoking the
+						// VpnService fd). Never fatal: log and stop the pump;
+						// the engine observes the dead link separately.
+						log.Errorf("[TUN]: read from tun failed: %v", err)
 					} else {
 						log.Info("tun device closed")
 					}

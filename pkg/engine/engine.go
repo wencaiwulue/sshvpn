@@ -186,6 +186,10 @@ func (e *Engine) run() (result error) {
 			result = fmt.Errorf("engine panic: %v", r)
 		}
 	}()
+	// Cancel on every exit path — not just ctx.Done — so the TUN link
+	// endpoint's pumps and anything else watching runCtx always observe
+	// teardown. Done() semantics are unchanged (result is set by select).
+	defer e.runCancel()
 	select {
 	case <-e.runCtx.Done():
 		result = e.runCtx.Err()
