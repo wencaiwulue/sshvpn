@@ -244,13 +244,15 @@ the tunnel is active.
    from your browser or file manager when Android prompts, and install the APK.
    Only signed APKs are attached to releases.
 2. Open **Profiles → Add profile**. Enter the SSH server address as
-   `host:port`, the username, and either a password or **Import key file**.
-   Imported private keys are copied into app-private storage.
+   `host:port`, the username, the sship server port (default `56788`), and
+   either a password or **Import key file**. Imported private keys are copied
+   into app-private storage.
 3. Select the profile, open **Connect**, and tap **Connect**. Approve Android's
    **VPN connection request** consent dialog. The status changes to Connected
    and the persistent notification provides a **Disconnect** action.
 
-A profile in **pac** mode accepts a PAC file path or an HTTPS URL. Use IP-based
+A profile in **pac** mode accepts an imported PAC file (copied into app-private
+storage) or an HTTPS URL. Use IP-based
 rules: `DIRECT` connections bypass the tunnel (including local-network access),
 while `PROXY` connections use the SSH server. The **Logs** tab shows engine
 messages for SSH dialing, tunnel setup, forwarding, and reconnect failures.

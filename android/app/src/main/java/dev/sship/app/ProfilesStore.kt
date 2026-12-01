@@ -83,15 +83,15 @@ object ProfilesStore {
     }
 
     /** Best-effort cleanup for session imports that no saved profile references. */
-    fun discardImportedKey(ctx: Context, path: String) {
+    fun discardImportedFile(ctx: Context, path: String) {
         if (path.isEmpty()) return
         val appCtx = ctx.applicationContext
         mutationScope.launch {
             mutex.withLock {
                 // A recreated editor can still hold an import in its saved
-                // session set after Save committed it. Never delete a live key.
-                if (_profiles.value.any { it.keyfilePath == path }) return@withLock
-                bestEffortDeleteManagedKey(appCtx, path, "Could not discard imported key")
+                // session set after Save committed it. Never delete a live file.
+                if (_profiles.value.any { it.keyfilePath == path || it.pac == path }) return@withLock
+                bestEffortDeleteManagedFile(appCtx, path, "Could not discard imported file")
             }
         }
     }
@@ -129,10 +129,15 @@ object ProfilesStore {
         // Compute from the latest list only after taking the transaction lock.
         val updated = _profiles.value.map { if (it.id == p.id) p else it }
         val result = commitState(ctx, updated, _currentId.value)
-        if (result.isSuccess && previous.keyfilePath != p.keyfilePath) {
-            // The new profile (and its key path) is already committed. Cleanup
-            // is best effort and must not turn that success into a UI failure.
-            bestEffortDeleteManagedKey(ctx, previous.keyfilePath, "Could not delete replaced key")
+        if (result.isSuccess) {
+            // The new profile (and its paths) is already committed. Cleanup is
+            // best effort and must not turn that success into a UI failure.
+            if (previous.keyfilePath != p.keyfilePath) {
+                bestEffortDeleteManagedFile(ctx, previous.keyfilePath, "Could not delete replaced key")
+            }
+            if (previous.pac != p.pac) {
+                bestEffortDeleteManagedFile(ctx, previous.pac, "Could not delete replaced PAC file")
+            }
         }
         result
     }
@@ -144,7 +149,8 @@ object ProfilesStore {
         val nextCurrent = if (_currentId.value == id) updated.firstOrNull()?.id else _currentId.value
         val result = commitState(ctx, updated, nextCurrent)
         if (result.isSuccess) {
-            bestEffortDeleteManagedKey(ctx, deleted.keyfilePath, "Could not delete profile key")
+            bestEffortDeleteManagedFile(ctx, deleted.keyfilePath, "Could not delete profile key")
+            bestEffortDeleteManagedFile(ctx, deleted.pac, "Could not delete profile PAC file")
         }
         result
     }
@@ -273,25 +279,26 @@ object ProfilesStore {
         }
     }
 
-    private fun managedKeyFile(ctx: Context, path: String): File? {
+    private fun managedPrivateFile(ctx: Context, path: String, directory: String): File? {
         if (path.isEmpty()) return null
-        val keysDir = File(ctx.filesDir, "keys").canonicalFile
+        val parent = File(ctx.filesDir, directory).canonicalFile
         val candidate = File(path).canonicalFile
-        return candidate.takeIf { it.parentFile == keysDir }
+        return candidate.takeIf { it.parentFile == parent }
     }
 
-    private fun bestEffortDeleteManagedKey(ctx: Context, path: String, message: String) {
+    private fun bestEffortDeleteManagedFile(ctx: Context, path: String, message: String) {
         try {
-            deleteManagedKeyFile(ctx, path)
+            deleteManagedFile(ctx, path, "keys")
+            deleteManagedFile(ctx, path, "pac")
         } catch (e: Exception) {
             Log.w("ProfilesStore", message, e)
         }
     }
 
-    private fun deleteManagedKeyFile(ctx: Context, path: String) {
-        val key = managedKeyFile(ctx, path) ?: return
-        if (key.exists() && !key.delete()) {
-            throw IOException("Could not delete private key file ${key.name}")
+    private fun deleteManagedFile(ctx: Context, path: String, directory: String) {
+        val file = managedPrivateFile(ctx, path, directory) ?: return
+        if (file.exists() && !file.delete()) {
+            throw IOException("Could not delete managed private file ${file.name}")
         }
     }
 

@@ -234,13 +234,13 @@ root**。首次连接前 Android 会显示 VPN 授权对话框；隧道运行期
    `sship-app_<tag>.apk`，在 Android 提示时允许浏览器或文件管理器安装未知
    来源应用，然后安装 APK。发布页只上传已签名的 APK。
 2. 打开 **Profiles → Add profile**，以 `host:port` 格式填写 SSH 服务器地址、
-   用户名，并填写密码或点击 **Import key file** 导入私钥。导入的私钥会复制到
-   App 私有存储。
+   用户名和 sship 服务器端口（默认 `56788`），并填写密码或点击
+   **Import key file** 导入私钥。导入的私钥会复制到 App 私有存储。
 3. 选择该配置，打开 **Connect** 并点击 **Connect**。在 Android 弹出的
    **VPN 连接请求**授权对话框中确认。状态变为 Connected 后，常驻通知中可点击
    **Disconnect** 断开连接。
 
-配置的 **pac** 模式支持 PAC 文件路径或 HTTPS URL。请使用基于 IP 的规则：
+配置的 **pac** 模式支持导入 PAC 文件（复制到 App 私有存储）或 HTTPS URL。请使用基于 IP 的规则：
 `DIRECT` 连接绕过隧道（包括访问局域网），`PROXY` 连接经 SSH 服务器出口。
 **Logs** 标签页显示 SSH 拨号、隧道建立、转发及重连失败等引擎日志。可重试的
 网络中断后，App 按指数退避最多重连五次，仍失败则显示 Failed，等待手动重试。

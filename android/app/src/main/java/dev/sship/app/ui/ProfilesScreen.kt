@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -253,11 +255,11 @@ fun ProfilesScreen() {
                     editing = null
                 }
             },
-            onSave = { updated, markKeyCommitted ->
+            onSave = { updated, markImportsCommitted ->
                 if (!profilesViewModel.beginSave(intent.id)) return@ProfileEditor
                 val onComplete: (Result<Unit>) -> Unit = { result ->
                     profilesViewModel.completeSave(intent.id, result)
-                    if (result.isSuccess) markKeyCommitted()
+                    if (result.isSuccess) markImportsCommitted()
                 }
                 if (intent.isNew) {
                     ProfilesStore.add(context, updated, onComplete)
@@ -286,40 +288,88 @@ fun ProfileEditor(
     var keyfilePath by rememberSaveable(initial.id) { mutableStateOf(initial.keyfilePath) }
     var mode by rememberSaveable(initial.id) { mutableStateOf(initial.mode) }
     var pac by rememberSaveable(initial.id) { mutableStateOf(initial.pac) }
+    var port by rememberSaveable(initial.id) { mutableStateOf(initial.port.toString()) }
+    val parsedPort = port.toIntOrNull()
+    val portValid = parsedPort != null && parsedPort in 1..65535
     var importedKeyPaths by rememberSaveable(initial.id, saver = ImportedKeyPathsStateSaver) {
         mutableStateOf(emptySet())
     }
+    var importedPacPaths by rememberSaveable(initial.id, saver = ImportedKeyPathsStateSaver) {
+        mutableStateOf(emptySet())
+    }
     var keyImportError by rememberSaveable(initial.id) { mutableStateOf<String?>(null) }
-    var importing by remember(initial.id) { mutableStateOf(false) }
+    var pacImportError by rememberSaveable(initial.id) { mutableStateOf<String?>(null) }
+    var importingKey by remember(initial.id) { mutableStateOf(false) }
+    var importingPac by remember(initial.id) { mutableStateOf(false) }
+    val importing = importingKey || importingPac
+
+    fun discardSessionImport(path: String, isPac: Boolean) {
+        ProfilesStore.discardImportedFile(context, path)
+        if (isPac) {
+            importedPacPaths = importedPacPaths - path
+        } else {
+            importedKeyPaths = importedKeyPaths - path
+        }
+    }
+
+    fun updatePac(value: String) {
+        val replaced = pac
+        pac = value
+        if (replaced != value && replaced in importedPacPaths) {
+            discardSessionImport(replaced, isPac = true)
+        }
+    }
 
     fun dismissEditor() {
-        // Existing profile keys are not in this session set. The store also
+        // Existing profile files are not in these session sets. The store also
         // refuses any path still referenced by a committed profile.
-        importedKeyPaths.forEach { ProfilesStore.discardImportedKey(context, it) }
+        importedKeyPaths.forEach { ProfilesStore.discardImportedFile(context, it) }
+        importedPacPaths.forEach { ProfilesStore.discardImportedFile(context, it) }
         onDismiss()
     }
 
     val keyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            importing = true
+            importingKey = true
             keyImportError = null
             try {
                 val imported = importKeyFile(context, uri)
                 val replacedKeyPath = keyfilePath
-                val replacedSessionImport = replacedKeyPath in importedKeyPaths
                 importedKeyPaths = importedKeyPaths + imported.absolutePath
                 keyfilePath = imported.absolutePath
-                if (replacedSessionImport && replacedKeyPath != imported.absolutePath) {
-                    importedKeyPaths = importedKeyPaths - replacedKeyPath
-                    ProfilesStore.discardImportedKey(context, replacedKeyPath)
+                if (replacedKeyPath in importedKeyPaths && replacedKeyPath != imported.absolutePath) {
+                    discardSessionImport(replacedKeyPath, isPac = false)
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 keyImportError = e.message ?: "Could not import key file"
             } finally {
-                importing = false
+                importingKey = false
+            }
+        }
+    }
+
+    val pacPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            importingPac = true
+            pacImportError = null
+            try {
+                val imported = importPacFile(context, uri)
+                val replacedPacPath = pac
+                importedPacPaths = importedPacPaths + imported.absolutePath
+                pac = imported.absolutePath
+                if (replacedPacPath in importedPacPaths && replacedPacPath != imported.absolutePath) {
+                    discardSessionImport(replacedPacPath, isPac = true)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                pacImportError = e.message ?: "Could not import PAC file"
+            } finally {
+                importingPac = false
             }
         }
     }
@@ -334,6 +384,14 @@ fun ProfileEditor(
             ) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") })
                 OutlinedTextField(addr, { addr = it }, label = { Text("SSH address (host:22)") })
+                OutlinedTextField(
+                    value = port,
+                    onValueChange = { port = it.filter(Char::isDigit) },
+                    label = { Text("sship server port") },
+                    isError = !portValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = { if (!portValid) Text("Port must be between 1 and 65535") },
+                )
                 OutlinedTextField(user, { user = it }, label = { Text("User") })
                 OutlinedTextField(
                     password,
@@ -346,7 +404,7 @@ fun ProfileEditor(
                         enabled = !saving && !importing,
                         onClick = { keyPicker.launch(arrayOf("*/*")) },
                     ) {
-                        Text(if (importing) "Importing…" else "Import key file")
+                        Text(if (importingKey) "Importing…" else "Import key file")
                     }
                     if (keyfilePath.isNotEmpty()) {
                         Text("Key: ${File(keyfilePath).name}", Modifier.padding(16.dp))
@@ -369,13 +427,26 @@ fun ProfileEditor(
                     )
                 }
                 if (mode == "pac") {
-                    OutlinedTextField(pac, { pac = it }, label = { Text("PAC path or https URL") })
+                    OutlinedTextField(
+                        value = pac,
+                        onValueChange = ::updatePac,
+                        label = { Text("PAC https URL or imported file path") },
+                    )
+                    TextButton(
+                        enabled = !saving && !importing,
+                        onClick = { pacPicker.launch(arrayOf("application/javascript", "text/plain", "*/*")) },
+                    ) {
+                        Text(if (importingPac) "Importing…" else "Import PAC file")
+                    }
+                    pacImportError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = !saving && !importing,
+                enabled = !saving && !importing && portValid,
                 onClick = {
                     val updated = initial.copy(
                         name = name,
@@ -385,11 +456,13 @@ fun ProfileEditor(
                         keyfilePath = keyfilePath,
                         mode = mode,
                         pac = pac,
+                        port = requireNotNull(parsedPort),
                     )
                     onSave(updated) {
                         // Store update commits the profile, performs best-effort
-                        // old-key cleanup, then invokes this ownership transfer.
+                        // old-file cleanup, then invokes this ownership transfer.
                         importedKeyPaths = importedKeyPaths - updated.keyfilePath
+                        importedPacPaths = importedPacPaths - updated.pac
                     }
                 },
             ) {
@@ -402,16 +475,27 @@ fun ProfileEditor(
     )
 }
 
-private suspend fun importKeyFile(context: Context, uri: Uri): File = withContext(Dispatchers.IO) {
+private suspend fun importKeyFile(context: Context, uri: Uri): File =
+    importDocument(context, uri, "keys", "key")
+
+private suspend fun importPacFile(context: Context, uri: Uri): File =
+    importDocument(context, uri, "pac", "profile")
+
+private suspend fun importDocument(
+    context: Context,
+    uri: Uri,
+    directory: String,
+    prefix: String,
+): File = withContext(Dispatchers.IO) {
     // The Go engine reads plain paths, so copy the SAF document into
     // app-private storage instead of retaining the content URI.
-    val dest = File(context.filesDir, "keys/${UUID.randomUUID()}_key")
+    val dest = File(context.filesDir, "$directory/${UUID.randomUUID()}_$prefix")
     var complete = false
     try {
-        val parent = dest.parentFile ?: throw IOException("Cannot create key storage")
-        if (!parent.exists() && !parent.mkdirs()) throw IOException("Cannot create key storage")
+        val parent = dest.parentFile ?: throw IOException("Cannot create private file storage")
+        if (!parent.exists() && !parent.mkdirs()) throw IOException("Cannot create private file storage")
         val input = context.contentResolver.openInputStream(uri)
-            ?: throw IOException("Cannot open selected key file")
+            ?: throw IOException("Cannot open selected document")
         input.use { source ->
             dest.outputStream().use { output -> source.copyTo(output) }
         }
