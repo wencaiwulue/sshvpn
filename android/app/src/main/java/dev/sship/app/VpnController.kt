@@ -5,6 +5,9 @@ import android.content.Intent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
+internal const val VPN_CONSENT_GUIDANCE =
+    "VPN permission denied — open Android Settings → Network → VPN and allow sship"
+
 sealed interface VpnState {
     data object Disconnected : VpnState
     data class Preparing(val profileName: String) : VpnState

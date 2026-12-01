@@ -1,5 +1,6 @@
 package dev.sship.app.ui
 
+import android.content.Intent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -31,6 +33,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun LogsScreen() {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var logs by remember { mutableStateOf("") }
 
@@ -51,6 +54,15 @@ fun LogsScreen() {
         Row {
             TextButton(onClick = { clipboard.setText(AnnotatedString(logs)) }) {
                 Text("Copy")
+            }
+            TextButton(onClick = {
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, logs)
+                }
+                context.startActivity(Intent.createChooser(share, "Share sship logs"))
+            }) {
+                Text("Share")
             }
         }
         Text(

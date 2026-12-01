@@ -256,8 +256,12 @@ storage) or an HTTPS URL. Use IP-based
 rules: `DIRECT` connections bypass the tunnel (including local-network access),
 while `PROXY` connections use the SSH server. The **Logs** tab shows engine
 messages for SSH dialing, tunnel setup, forwarding, and reconnect failures.
-After a retriable network drop, the app makes at most five reconnect attempts
-with exponential backoff, then shows Failed for a manual retry.
+A connect cycle makes at most **five total attempts**. Fresh connects start
+immediately; after a runtime drop, retries use exponential backoff from 1 to 16
+seconds. Authentication failures, denied/revoked consent, refused connections,
+and permanent configuration errors (invalid SSH/mode/PAC/key settings,
+unresolvable hostnames, or loopback-only remote DNS) stop immediately. Other
+transient failures end in Failed after the fifth attempt for manual retry.
 
 SSH passwords and imported keys are stored in app-private storage, not in a
 hardware-backed keystore. Anyone who gains access to that data on an unlocked

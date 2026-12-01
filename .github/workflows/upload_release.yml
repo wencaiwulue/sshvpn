@@ -125,8 +125,14 @@ jobs:
       - name: Build release APK
         run: |
           mkdir -p android/app/libs
-          go tool gomobile bind -target=android -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
-          cd android && gradle assembleRelease
+          go tool gomobile bind -target=android/arm64 -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
+          unzip -l android/app/libs/sship.aar
+          unzip -Z1 android/app/libs/sship.aar | grep -q '^jni/arm64-v8a/.*\.so$'
+          if unzip -Z1 android/app/libs/sship.aar | grep '^jni/' | grep -v '^jni/arm64-v8a/' | grep -q .; then
+            echo "AAR contains a non-arm64 native ABI" >&2
+            exit 1
+          fi
+          cd android && gradle assembleRelease -PversionNameOverride="${{ github.event.inputs.tag }}"
 
       - name: Prepare signed release asset
         if: steps.keystore.outputs.signed == 'true'

@@ -53,6 +53,17 @@ jobs:
 
       - name: Build aar + APK (debug and release)
         run: make android
+        env:
+          VERSION_NAME_OVERRIDE: ${{ github.ref_name }}
+
+      - name: Verify arm64-only AAR
+        run: |
+          unzip -l android/app/libs/sship.aar
+          unzip -Z1 android/app/libs/sship.aar | grep -q '^jni/arm64-v8a/.*\.so$'
+          if unzip -Z1 android/app/libs/sship.aar | grep '^jni/' | grep -v '^jni/arm64-v8a/' | grep -q .; then
+            echo "AAR contains a non-arm64 native ABI" >&2
+            exit 1
+          fi
 
       - name: Lint
         run: cd android && gradle lint -q

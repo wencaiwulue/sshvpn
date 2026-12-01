@@ -29,8 +29,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sship.app.Profile
 import dev.sship.app.ProfilesStore
+import dev.sship.app.VPN_CONSENT_GUIDANCE
 import dev.sship.app.VpnController
 import dev.sship.app.VpnState
+import dev.sship.mobile.Mobile
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
@@ -57,6 +59,9 @@ fun ConnectScreen() {
         pendingProfileJson = null
         if (result.resultCode == Activity.RESULT_OK && approved != null) {
             VpnController.connect(context, approved)
+        } else {
+            Mobile.addLog("app: VPN consent denied")
+            VpnController.update(VpnState.Failed(VPN_CONSENT_GUIDANCE))
         }
     }
 

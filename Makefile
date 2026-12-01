@@ -98,8 +98,8 @@ android:
 	# prefix); without it they land in the top-level `mobile` package.
 	ANDROID_HOME=$${ANDROID_HOME:-$$HOME/Library/Android/sdk} \
 	ANDROID_NDK_HOME=$${ANDROID_NDK_HOME:-$$(ls -d $${ANDROID_HOME:-$$HOME/Library/Android/sdk}/ndk/* 2>/dev/null | sort -V | tail -1)} \
-	go tool gomobile bind -target=android -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
-	cd android && gradle assembleDebug assembleRelease
+	go tool gomobile bind -target=android/arm64 -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
+	cd android && gradle assembleDebug assembleRelease $${VERSION_NAME_OVERRIDE:+-PversionNameOverride=$$VERSION_NAME_OVERRIDE}
 # ---------android app-----------
 
 # ---------e2e-----------

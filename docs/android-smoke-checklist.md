@@ -13,6 +13,10 @@ build-check artifact and is not installable.
   notification remains visible.
 - [ ] Open a browser: an external IP echo site shows the SSH server's egress IP.
   It should differ from the device's normal mobile/Wi-Fi egress IP.
+- [ ] Prove the no-PI raw-IP data path (not merely Connected): run real TCP over
+  IPv4 and IPv6, a UDP exchange, and DNS resolution through the tunnel. Then
+  repeat connect/disconnect several times and confirm no descriptor-reuse,
+  bad-fd, or leaked-tunnel errors appear in Logs.
 - [ ] Select PAC mode with an IP-based PAC. Confirm that a `DIRECT` rule reaches
   a local-network host while other traffic still egresses through the server.
 - [ ] While a profile is still dialing SSH or reading remote DNS, tap

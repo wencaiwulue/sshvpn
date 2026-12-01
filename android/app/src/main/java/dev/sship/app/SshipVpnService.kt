@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import dev.sship.mobile.Engine
 import dev.sship.mobile.EventListener
+import dev.sship.mobile.Mobile
 import dev.sship.mobile.MobileConfig
 import dev.sship.mobile.SocketProtector
 import kotlinx.coroutines.CancellationException
@@ -47,10 +48,11 @@ class SshipVpnService : VpnService() {
         // throw), it does not pass silently.
         private const val MTU = 1500
 
-        // Reconnect policy: exponential backoff 1s → 8s, 5 attempts total.
-        // A fresh connect is immediate, leaving four inter-attempt delays.
+        // Reconnect policy: at most five total attempts with exponential
+        // backoff 1s → 16s. Fresh connects are immediate; runtime drops delay
+        // before each retry. Permanent failures return immediately.
         private const val BASE_BACKOFF_MS = 1_000L
-        private const val MAX_BACKOFF_MS = 8_000L
+        private const val MAX_BACKOFF_MS = 16_000L
         private const val MAX_ATTEMPTS = 5
 
         // The engine reports this reason when the session ended via Stop()
@@ -125,6 +127,7 @@ class SshipVpnService : VpnService() {
      * is process-independent and can load directly without MainActivity.
      */
     private fun startPersistedConnect() {
+        Mobile.addLog("app: system/always-on start; loading saved profile")
         startAsForeground("Connecting…")
         scope.launch {
             ProfilesStore.load(applicationContext)
@@ -155,6 +158,7 @@ class SshipVpnService : VpnService() {
 
     /** Runs only on the service's confined dispatcher. */
     private fun disconnect() {
+        Mobile.addLog("app: disconnect requested")
         connectJob?.cancel()
         profile = null
         teardown()
@@ -166,10 +170,11 @@ class SshipVpnService : VpnService() {
     /**
      * The single reconnect loop. A fresh connect (`resumed = false`) tries
      * once immediately; after a drop (`resumed = true`) every attempt is
-     * preceded by the backoff delay and a Reconnecting state. Auth and
-     * unreachable failures break out immediately — they do not self-heal;
-     * anything else retries up to [MAX_ATTEMPTS] times with exponential
-     * backoff, then parks in Failed for a manual retry.
+     * preceded by the backoff delay and a Reconnecting state. Authentication,
+     * consent, refused connections, and permanent configuration failures break
+     * out immediately — they do not self-heal; transient failures retry up to
+     * [MAX_ATTEMPTS] total attempts with exponential backoff, then park in
+     * Failed for a manual retry.
      */
     private suspend fun connectWithRetry(p: Profile, resumed: Boolean) {
         var attempt = 1
@@ -191,6 +196,7 @@ class SshipVpnService : VpnService() {
             val err = connectOnce(p)
             if (err == null) return
             last = err
+            Mobile.addLog("app: connect attempt $attempt failed: ${humanReason(err)}")
             if (!isRetriable(err)) break
             attempt++
         }
@@ -262,6 +268,7 @@ class SshipVpnService : VpnService() {
             currentCoroutineContext().ensureActive()
             engine = eng
             VpnController.update(VpnState.Connected(p.name, System.currentTimeMillis()))
+            Mobile.addLog("app: VPN connected")
             notify("Connected · ${p.name}")
             return null
         } catch (ce: CancellationException) {
@@ -325,6 +332,7 @@ class SshipVpnService : VpnService() {
     private fun humanReason(e: Exception): String {
         val msg = e.message ?: e.toString()
         return when {
+            e is VpnPermissionDeniedException -> VPN_CONSENT_GUIDANCE
             isAuthFailure(msg) -> "Authentication failed — check the password or key"
             msg.contains("connect: connection refused", ignoreCase = true) ->
                 "Server unreachable — is sship server running?"
@@ -341,15 +349,26 @@ class SshipVpnService : VpnService() {
                 (msg.contains("password", ignoreCase = true) ||
                     msg.contains("publickey", ignoreCase = true)))
 
-    // Wrong credentials and a down server never self-heal: retrying them
-    // just burns five timeouts. Network flaps ("dial tcp" timeouts,
-    // no-route) do heal. Revoked VPN consent needs the user, not retries.
+    // Permanent authentication, consent, and local configuration failures do
+    // not self-heal. Transient network/tunnel failures use the bounded backoff.
     private fun isRetriable(e: Exception): Boolean {
         if (e is VpnPermissionDeniedException) return false
         val msg = e.message ?: return false
-        val auth = isAuthFailure(msg)
-        val refused = msg.contains("connect: connection refused", true)
-        return !auth && !refused
+        if (isAuthFailure(msg)) return false
+        val permanentMarkers = listOf(
+            "connect: connection refused",
+            "ssh config invalid",
+            "cannot resolve SSH key file path",
+            "cannot read SSH key file",
+            "cannot parse SSH key file",
+            "parse PAC ",
+            "invalid mode ",
+            "remote DNS is loopback-only",
+            "no such host",
+            "missing port in address",
+            "too many colons in address",
+        )
+        return permanentMarkers.none { msg.contains(it, ignoreCase = true) }
     }
 
     private class VpnPermissionDeniedException : IOException("VPN permission denied")
