@@ -220,7 +220,7 @@ type pumpTUNDevice struct {
 
 func newPumpTUNDevice(mtu int) *pumpTUNDevice {
 	d := &pumpTUNDevice{closed: make(chan struct{}), notify: make(chan struct{}, 8)}
-	d.recordingTUNDevice.mtu = mtu
+	d.mtu = mtu
 	return d
 }
 

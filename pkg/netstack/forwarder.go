@@ -38,7 +38,7 @@ func newIdleConn(conn net.Conn) *idleConn {
 }
 
 func (c *idleConn) arm() {
-	_ = c.Conn.SetReadDeadline(time.Now().Add(c.timeout))
+	_ = c.SetReadDeadline(time.Now().Add(c.timeout))
 }
 
 func (c *idleConn) Read(b []byte) (int, error) {
