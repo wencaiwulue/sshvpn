@@ -3,9 +3,11 @@ package netstack
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -217,9 +219,9 @@ func TestHandleTCPStreamDeliversResponseAfterHalfClose(t *testing.T) {
 func TestPipeYamuxPreservesDelayedResponseAfterLocalEOF(t *testing.T) {
 	clientTransport, serverTransport := net.Pipe()
 	clientConfig := yamux.DefaultConfig()
-	// Compress yamux's five-minute close-wait so the early-Close reset is
-	// observable quickly. The delayed response must not depend on this timer.
-	clientConfig.StreamCloseTimeout = 50 * time.Millisecond
+	// Production disables yamux's destructive close-wait: local Close sends FIN
+	// but must not reset a stream whose delayed response is still readable.
+	clientConfig.StreamCloseTimeout = 0
 	clientSession, err := yamux.Client(clientTransport, clientConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -348,6 +350,209 @@ func TestPipeYamuxHungPeerReturnsAfterGraceTimeout(t *testing.T) {
 	case <-tracked.readReturned:
 	case <-time.After(time.Second):
 		t.Fatal("reverse copy goroutine remained blocked in yamux Read")
+	}
+}
+
+func TestPipeTwoYamuxHopsDeliverEOFAndDelayedResponse(t *testing.T) {
+	clientTransport, serverTransport := tcpConnPair(t)
+	clientSession, err := yamux.Client(clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+	serverSession, err := yamux.Server(serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientStream, err := clientSession.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverStream, err := serverSession.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app, appPeer := tcpConnPair(t)
+	defer app.Close()
+	target, targetPeer := tcpConnPair(t)
+	defer target.Close()
+
+	const grace = time.Second
+	clientPipeDone := make(chan struct{})
+	go func() {
+		pipeWithGrace(appPeer, clientStream, grace)
+		close(clientPipeDone)
+	}()
+	serverPipeDone := make(chan struct{})
+	go func() {
+		pipeWithGrace(serverStream, targetPeer, grace)
+		close(serverPipeDone)
+	}()
+
+	const request = "request whose body ends at EOF"
+	const response = "response after EOF"
+	targetDone := make(chan error, 1)
+	go func() {
+		got, err := io.ReadAll(target)
+		if err != nil {
+			targetDone <- fmt.Errorf("read request through EOF: %w", err)
+			return
+		}
+		if string(got) != request {
+			targetDone <- fmt.Errorf("request = %q, want %q", got, request)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+		if _, err := target.Write([]byte(response)); err != nil {
+			targetDone <- fmt.Errorf("write delayed response: %w", err)
+			return
+		}
+		targetDone <- target.CloseWrite()
+	}()
+
+	if _, err := app.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got, err := io.ReadAll(app)
+	if err != nil {
+		t.Fatalf("read response through both proxies: %v", err)
+	}
+	if string(got) != response {
+		select {
+		case targetErr := <-targetDone:
+			t.Fatalf("response = %q, want %q (target result: %v)", got, response, targetErr)
+		case <-time.After(time.Second):
+			t.Fatalf("response = %q, want %q (target still waiting for request EOF)", got, response)
+		}
+	}
+	if err := <-targetDone; err != nil {
+		t.Fatal(err)
+	}
+	for name, done := range map[string]<-chan struct{}{
+		"client": clientPipeDone,
+		"server": serverPipeDone,
+	} {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s pipe did not finish after both directions completed", name)
+		}
+	}
+}
+
+func TestPipeActiveResponseIsNotLimitedByGraceWindow(t *testing.T) {
+	app, appPeer := tcpConnPair(t)
+	defer app.Close()
+	target, targetPeer := tcpConnPair(t)
+	defer target.Close()
+
+	const grace = time.Second
+	pipeDone := make(chan struct{})
+	go func() {
+		pipeWithGrace(appPeer, targetPeer, grace)
+		close(pipeDone)
+	}()
+
+	response := bytes.Repeat([]byte("active-response-chunk-"), 6)
+	targetDone := make(chan error, 1)
+	go func() {
+		if _, err := io.ReadAll(target); err != nil {
+			targetDone <- err
+			return
+		}
+		for offset := 0; offset < len(response); offset += len(response) / 6 {
+			time.Sleep(200 * time.Millisecond)
+			end := offset + len(response)/6
+			if _, err := target.Write(response[offset:end]); err != nil {
+				targetDone <- err
+				return
+			}
+		}
+		targetDone <- target.CloseWrite()
+	}()
+
+	if _, err := app.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got, err := io.ReadAll(app)
+	if err != nil {
+		t.Fatalf("read continuously progressing response: %v", err)
+	}
+	if !bytes.Equal(got, response) {
+		t.Fatalf("active response was truncated: got %d bytes, want %d", len(got), len(response))
+	}
+	if err := <-targetDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-pipeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pipe did not finish after active response completed")
+	}
+}
+
+type closeTrackingConn struct {
+	net.Conn
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+func newCloseTrackingConn(conn net.Conn) *closeTrackingConn {
+	return &closeTrackingConn{Conn: conn, closed: make(chan struct{})}
+}
+
+func (c *closeTrackingConn) Close() error {
+	err := c.Conn.Close()
+	c.closeOnce.Do(func() { close(c.closed) })
+	return err
+}
+
+type readErrorConn struct {
+	net.Conn
+	err error
+}
+
+func (c *readErrorConn) Read([]byte) (int, error) { return 0, c.err }
+
+func TestPipeCopyErrorClosesBothConnectionsImmediately(t *testing.T) {
+	a, aPeer := net.Pipe()
+	defer aPeer.Close()
+	b, bPeer := net.Pipe()
+	defer bPeer.Close()
+	trackedA := newCloseTrackingConn(a)
+	trackedB := newCloseTrackingConn(b)
+	failing := &readErrorConn{Conn: trackedA, err: errors.New("copy failed")}
+
+	pipeDone := make(chan struct{})
+	go func() {
+		pipeWithGrace(failing, trackedB, 2*time.Second)
+		close(pipeDone)
+	}()
+
+	select {
+	case <-pipeDone:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("pipe waited for grace after a non-EOF copy error")
+	}
+	for name, closed := range map[string]<-chan struct{}{
+		"error source": trackedA.closed,
+		"idle peer":    trackedB.closed,
+	} {
+		select {
+		case <-closed:
+		default:
+			t.Fatalf("%s connection was not closed immediately", name)
+		}
 	}
 }
 
