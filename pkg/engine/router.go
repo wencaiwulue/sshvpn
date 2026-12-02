@@ -1,13 +1,31 @@
-package client
+package engine
 
 import (
+	"fmt"
 	"net"
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/wencaiwulue/sship/pkg/config"
 	"github.com/wencaiwulue/sship/pkg/mode"
 	"github.com/wencaiwulue/sship/pkg/netstack"
 )
+
+// NewRouter returns the flow router for a proxy mode: "pac" loads the PAC
+// from path-or-URL, anything else ("", "global") routes every flow through
+// the tunnel.
+func NewRouter(proxyMode string, pac string) (netstack.Router, error) {
+	switch proxyMode {
+	case string(config.ProxyTypePAC):
+		p, err := mode.Load(pac)
+		if err != nil {
+			return nil, fmt.Errorf("load PAC: %w", err)
+		}
+		return pacRouter{pac: p}, nil
+	default:
+		return globalRouter{}, nil
+	}
+}
 
 // Both types below implement netstack.Router (defined in
 // pkg/netstack/forwarder.go): Route(target) returns direct=true to dial the

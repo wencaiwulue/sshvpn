@@ -26,10 +26,11 @@ A safety virtual personal network over SSH and Gvisor
 2. [Configuration](./README.md#configuration)
 3. [Functions](./README.md#functions)
 4. [Run as a systemd service](./README.md#run-as-a-systemd-service)
-5. [Security](./README.md#security)
-6. [Development and testing](./README.md#development-and-testing)
-7. [Architecture](./README.md#architecture)
-8. [Roadmap](./README.md#roadmap)
+5. [Android](./README.md#android)
+6. [Security](./README.md#security)
+7. [Development and testing](./README.md#development-and-testing)
+8. [Architecture](./README.md#architecture)
+9. [Roadmap](./README.md#roadmap)
 
 ## QuickStart
 
@@ -194,9 +195,8 @@ a warning.
 - macOS
 - Linux
 - Windows
-- Android (arm64 binary; usable in [Termux](https://termux.dev) or embedded
-  into your own app — bringing up the TUN device requires root on Android,
-  or the VpnService API from a host app)
+- Android (arm64 binary for [Termux](https://termux.dev); the sship Android
+  app uses VpnService and does not require root)
 
 ## Run as a systemd service
 
@@ -228,6 +228,88 @@ rename), so the client unit grants write access to the whole `/etc` directory
 read-only under `ProtectSystem=strict` + `ProtectHome`. The server config is
 read by a `DynamicUser`, so keep `/etc/sship/server.yaml` root-owned and world
 readable (`0644`).
+
+## Android
+
+The Android app supports arm64 devices running Android 8.0 (API 26) or later.
+It uses Android's `VpnService` API to create the TUN interface and route traffic,
+so **no root access is required**. Android displays a VPN consent dialog before
+the first connection and keeps a foreground-service notification visible while
+the tunnel is active.
+
+### Install and connect
+
+1. Download `sship-app_<tag>.apk` from
+   [Releases](https://github.com/wencaiwulue/sship/releases), allow installs
+   from your browser or file manager when Android prompts, and install the APK.
+   Only signed APKs are attached to releases.
+2. Open **Profiles → Add profile**. Enter the SSH server address as
+   `host:port`, the username, the sship server port (default `56788`), and
+   either a password or **Import key file**. Imported private keys are copied
+   into app-private storage.
+3. Select the profile, open **Connect**, and tap **Connect**. Approve Android's
+   **VPN connection request** consent dialog. The status changes to Connected
+   and the persistent notification provides a **Disconnect** action.
+
+A profile in **pac** mode accepts an imported PAC file (copied into app-private
+storage) or an HTTPS URL. Use IP-based
+rules: `DIRECT` connections bypass the tunnel (including local-network access),
+while `PROXY` connections use the SSH server. The **Logs** tab shows engine
+messages for SSH dialing, tunnel setup, forwarding, and reconnect failures.
+A connect cycle makes at most **five total attempts**. Fresh connects start
+immediately; after a runtime drop, retries use exponential backoff from 1 to 16
+seconds. Authentication failures, denied/revoked consent, refused connections,
+and permanent configuration errors (invalid SSH/mode/PAC/key settings,
+unresolvable hostnames, or loopback-only remote DNS) stop immediately. Other
+transient failures end in Failed after the fifth attempt for manual retry.
+
+SSH passwords and imported keys are stored in app-private storage, not in a
+hardware-backed keystore. Anyone who gains access to that data on an unlocked
+or compromised device can recover the credentials; this is the same general
+credential-at-rest exposure as the CLI's plaintext `0600` YAML file, not a
+defense against device compromise. Android cloud backup and device-to-device
+transfer are disabled for the entire app (`android:allowBackup="false"`), so
+profiles, passwords, PAC files, and private keys are never copied by those
+mechanisms.
+
+For release validation on a real device, follow the
+[Android smoke checklist](docs/android-smoke-checklist.md).
+
+### Build and sign a release APK
+
+Contributors need Go 1.26, Java 17, Gradle 8.12, and an Android SDK with NDK.
+The `go.mod` tool directives pin gomobile and gobind. Put the pinned gobind on
+`PATH`, then build the AAR plus debug and release APKs:
+
+```shell
+mkdir -p "$(go env GOPATH)/bin"
+go build -o "$(go env GOPATH)/bin/gobind" golang.org/x/mobile/cmd/gobind
+export PATH="$(go env GOPATH)/bin:$PATH"
+make android
+```
+
+To produce an installable release APK locally, place your keystore at
+`android/release.keystore` and create `android/keystore.properties`:
+
+```properties
+storeFile=release.keystore
+storePassword=<keystore password>
+keyAlias=<key alias>
+keyPassword=<key password>
+```
+
+Both signing files are gitignored. With that file present, `make android`
+produces the signed
+`android/app/build/outputs/apk/release/app-release.apk`. Without it, the output
+is `app-release-unsigned.apk`, which is a build-check artifact and **cannot be
+installed**.
+
+For CI signing, configure these four repository secrets: `ANDROID_KEYSTORE`
+(base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+and `ANDROID_KEY_PASSWORD`. The Android workflow signs when the keystore secret
+is present. The release-upload workflow names a signed APK
+`sship-app_<tag>.apk`; if signing secrets are absent, it logs a notice and skips
+the upload rather than shipping an unsigned, non-installable artifact.
 
 ## Security
 
@@ -274,8 +356,8 @@ Architecture can be found [here](/docs/en/Architecture.md).
 
 ## Roadmap
 
-- Android (arm64) binaries ship with every release since the transport layer
-  is TUN-agnostic ([issue #15](https://github.com/wencaiwulue/sship/issues/15));
-  a full VpnService-based app is a separate future project.
+- Android arm64 binaries and the no-root VpnService-based app ship with
+  releases ([issue #15](https://github.com/wencaiwulue/sship/issues/15)); see
+  [Android](#android) above.
 - Transport optimizations on top of yamux: stream pooling and stream
   priorities.

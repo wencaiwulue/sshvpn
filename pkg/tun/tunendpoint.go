@@ -26,6 +26,24 @@ type tunEndpoint struct {
 	tun      net.Conn
 	once     sync.Once
 	endpoint *channel.Endpoint
+	// mtu is the caller-configured link MTU (engine Config.MTU / the
+	// VpnService MTU on Android), NOT a fixed constant: gVisor sizes its
+	// segments from MTU(), and frames larger than the real device MTU are
+	// dropped silently by the kernel.
+	mtu uint32
+	// dead closes exactly once, when either pump goroutine exits
+	// (whatever the reason: TUN conn closed under us, a failed
+	// tun.Write, or ctx cancellation). Callers observe it to detect a
+	// dead link — the stack itself keeps running.
+	dead     chan struct{}
+	deadOnce sync.Once
+}
+
+// markDead closes the endpoint's dead channel exactly once. It is deferred
+// by both pump goroutines, so the first pump exit is observable however the
+// pumps die.
+func (e *tunEndpoint) markDead() {
+	e.deadOnce.Do(func() { close(e.dead) })
 }
 
 // WritePackets writes packets. Must not be called with an empty list of
@@ -37,12 +55,12 @@ func (e *tunEndpoint) WritePackets(p stack.PacketBufferList) (int, tcpip.Error) 
 	return e.endpoint.WritePackets(p)
 }
 
-// MTU is the maximum transmission unit for this endpoint. This is
-// usually dictated by the backing physical network; when such a
-// physical network doesn't exist, the limit is generally 64k, which
-// includes the maximum size of an IP packet.
+// MTU is the maximum transmission unit for this endpoint: the value the
+// caller configured (the engine's Config.MTU). It is usually dictated by the
+// backing device; when such a physical network doesn't exist, the limit is
+// generally 64k, which includes the maximum size of an IP packet.
 func (e *tunEndpoint) MTU() uint32 {
-	return uint32(config.DefaultMTU)
+	return e.mtu
 }
 
 // MaxHeaderLength returns the maximum size the data link (and
@@ -75,6 +93,7 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 	// queue --> tun
 	e.once.Do(func() {
 		go func() {
+			defer e.markDead()
 			for {
 				select {
 				case <-e.ctx.Done():
@@ -90,12 +109,18 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				bb := read.ToView().AsSlice()
 				_, err := e.tun.Write(bb)
 				if err != nil {
-					log.Fatalf("[TUN] Fatal: failed to write data to tun device: %v", err)
+					// The TUN conn can be closed under us (e.g. Android
+					// closing the VpnService fd). The data path must never
+					// take the process down (v1.1.0 spec: no log.Fatal in
+					// the data path) — log and stop the pump.
+					log.Errorf("[TUN] failed to write data to tun device: %v", err)
+					return
 				}
 			}
 		}()
 		// tun --> dispatcher
 		go func() {
+			defer e.markDead()
 			// full(all use gvisor), mix(cluster network use gvisor), raw(not use gvisor)
 			// The buffer is reused across reads: buffer.MakeWithData below copies
 			// the packet into gvisor's own storage before InjectInbound, so the
@@ -106,7 +131,13 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				if err != nil {
 					// if context is still going
 					if e.ctx.Err() == nil {
-						log.Fatalf("[TUN]: read from tun failed: %v", err)
+						// The TUN conn was closed under us while the engine
+						// was still running (e.g. Android revoking the
+						// VpnService fd). Never fatal: log and stop the pump.
+						// The deferred markDead closes the endpoint's dead
+						// channel, and the engine selects on it in run() to
+						// report "link closed" through Done().
+						log.Errorf("[TUN]: read from tun failed: %v", err)
 					} else {
 						log.Info("tun device closed")
 					}
@@ -200,8 +231,10 @@ func (e *tunEndpoint) ParseHeader(pkt *stack.PacketBuffer) bool {
 	return true
 }
 
-// SetMTU updates the maximum transmission unit for the endpoint.
+// SetMTU updates the maximum transmission unit for the endpoint. Keep the
+// local copy in sync so MTU() stays the single source of truth.
 func (e *tunEndpoint) SetMTU(mtu uint32) {
+	e.mtu = mtu
 	e.endpoint.SetMTU(mtu)
 }
 
@@ -221,11 +254,22 @@ func (e *tunEndpoint) Close() {
 func (e *tunEndpoint) SetOnCloseAction(func()) {
 }
 
-func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) stack.LinkEndpoint {
+// NewTunEndpoint returns a gVisor link endpoint pumping packets between tun
+// and the stack, plus the endpoint's death channel. mtu is the link MTU the
+// stack will use (MTU() reports it back); pass the real device MTU — the
+// TUN conn's, not a constant. The channel closes once when either pump
+// goroutine exits — the TUN conn dying under us (e.g. Android revoking the
+// VpnService fd), a failed tun.Write, or ctx cancellation — so a caller
+// that only watches the SSH session can still observe a dead data path. The
+// pumps start in Attach; until then the channel never closes.
+func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) (stack.LinkEndpoint, <-chan struct{}) {
 	addr, _ := tcpip.ParseMACAddress("02:03:03:04:05:06")
-	return &tunEndpoint{
+	e := &tunEndpoint{
 		ctx:      ctx,
 		tun:      tun,
+		mtu:      mtu,
 		endpoint: channel.New(1024, mtu, addr),
+		dead:     make(chan struct{}),
 	}
+	return e, e.dead
 }

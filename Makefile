@@ -83,6 +83,25 @@ sship-android-arm64:
 	CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ${LDFLAGS} -o $(OUTPUT_DIR)/sship ${FOLDER}
 	chmod +x $(OUTPUT_DIR)/sship
 # ---------android-----------
+
+# ---------android app-----------
+# Requires a local Android SDK (ANDROID_HOME) with NDK and gobind on PATH.
+# Both mobile tools are pinned by go.mod; gomobile is run via `go tool`.
+# CI (.github/workflows/android.yml) is the authoritative gate; local is
+# convenience.
+.PHONY: android
+android:
+	@test -n "$${ANDROID_HOME:-$$(ls -d ~/Library/Android/sdk 2>/dev/null)}" || { echo "ANDROID_HOME not set and no ~/Library/Android/sdk — see .github/workflows/android.yml for the CI build"; exit 1; }
+	mkdir -p android/app/libs
+	# -javapkg=dev.sship puts the generated classes in the Java package
+	# dev.sship.mobile (gomobile appends the Go package name to the
+	# prefix); without it they land in the top-level `mobile` package.
+	ANDROID_HOME=$${ANDROID_HOME:-$$HOME/Library/Android/sdk} \
+	ANDROID_NDK_HOME=$${ANDROID_NDK_HOME:-$$(ls -d $${ANDROID_HOME:-$$HOME/Library/Android/sdk}/ndk/* 2>/dev/null | sort -V | tail -1)} \
+	go tool gomobile bind -target=android/arm64 -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
+	cd android && gradle assembleDebug assembleRelease $${VERSION_NAME_OVERRIDE:+-PversionNameOverride=$$VERSION_NAME_OVERRIDE} $${VERSION_CODE_OVERRIDE:+-PversionCodeOverride=$$VERSION_CODE_OVERRIDE}
+# ---------android app-----------
+
 # ---------e2e-----------
 # Architecture of the docker engine the containers will run on (amd64 in CI,
 # arm64 on Apple Silicon Docker Desktop). The server binary mounted into the
@@ -97,7 +116,7 @@ test-e2e:
 	fi
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(DOCKER_GOARCH) go build -o $(OUTPUT_DIR)/sship ${FOLDER}
 	cd e2e && docker compose up -d --build
-	go test -tags e2e -v ./e2e/ -count=1; rc=$$?; cd e2e && docker compose down -v; exit $$rc
+	go test -tags e2e -v ./e2e/ ./pkg/engine/ -count=1; rc=$$?; cd e2e && docker compose down -v; exit $$rc
 
 .PHONY: smoke-test
 smoke-test:
