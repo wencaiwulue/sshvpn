@@ -127,6 +127,27 @@ type staticRouter struct{ direct bool }
 
 func (r staticRouter) Route(string) (bool, error) { return r.direct, nil }
 
+func TestDialRemotePassesContextToTunnelDialer(t *testing.T) {
+	type contextKey struct{}
+	ctx := context.WithValue(context.Background(), contextKey{}, "flow-context")
+	var got context.Context
+	dialer := TunnelDialer(func(ctx context.Context) (net.Conn, error) {
+		got = ctx
+		return nil, errors.New("stop after recording context")
+	})
+
+	conn, err := dialRemote(ctx, "tcp", staticRouter{direct: false}, dialer, nil, ProtoTCP, testEndpointID())
+	if err == nil || conn != nil {
+		t.Fatalf("expected recording dialer error, got conn=%v err=%v", conn, err)
+	}
+	if got == nil {
+		t.Fatal("tunnel dialer was not called")
+	}
+	if value := got.Value(contextKey{}); value != "flow-context" {
+		t.Fatalf("tunnel dialer context value = %v, want flow-context", value)
+	}
+}
+
 // TestForwarderDirectFlowUsesInjectedDirectDialer pins the wiring at the unit
 // that chooses the dialer: dialRemote with a direct router must call the
 // injected DirectDialer, never net.DialTimeout, and the TCP/UDP forwarders
