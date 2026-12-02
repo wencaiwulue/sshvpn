@@ -3,6 +3,7 @@ package tun
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"time"
 
@@ -100,11 +101,28 @@ func (c *tunConn) Write(b []byte) (n int, err error) {
 	if len(b) < device.MessageTransportHeaderSize {
 		return 0, fmt.Errorf("packet too short: %d < %d", len(b), device.MessageTransportHeaderSize)
 	}
+	maxPayload := config.LPoolSize - device.MessageTransportOffsetContent
+	if device.MaxSegmentSize < maxPayload {
+		maxPayload = device.MaxSegmentSize
+	}
+	if len(b) > maxPayload {
+		return 0, fmt.Errorf("packet too large: %d > %d", len(b), maxPayload)
+	}
 	bytes := make([]byte, config.LPoolSize)
 
 	copy(bytes[device.MessageTransportOffsetContent:], b)
 
-	return c.ifce.Write(bytes[:device.MessageTransportOffsetContent+len(b)], device.MessageTransportOffsetContent)
+	written, err := c.ifce.Write(bytes[:device.MessageTransportOffsetContent+len(b)], device.MessageTransportOffsetContent)
+	if err != nil {
+		return 0, err
+	}
+	if written < len(b) {
+		return 0, io.ErrShortWrite
+	}
+	// Native TUN implementations disagree on whether their result includes
+	// transport or packet-information headers. A successful device write means
+	// the complete packet was accepted; net.Conn must report payload bytes only.
+	return len(b), nil
 }
 
 func (c *tunConn) Close() (err error) {
