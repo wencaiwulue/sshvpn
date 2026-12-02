@@ -3,6 +3,7 @@ package ssh
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/kballard/go-shellquote"
@@ -20,6 +21,17 @@ func homeDir() string {
 		}
 	}
 	return ""
+}
+
+// expandHomePath expands a leading tilde using either slash convention. YAML
+// configuration is portable, so a native Windows "~\\..." path is recognized
+// even when the expansion itself is unit-tested on another platform.
+func expandHomePath(path string) string {
+	if path == "" || path[0] != '~' {
+		return path
+	}
+	remainder := strings.ReplaceAll(path[1:], `\`, "/")
+	return filepath.Join(homeDir(), filepath.FromSlash(remainder))
 }
 
 // parseJumpConfig parses a jump-host spec such as

@@ -13,20 +13,36 @@ import (
 // enough to file a useful bug report, small enough for a Bundle string.
 const ringSize = 2000
 
+type ringBuf struct {
+	buf          [ringSize]string
+	start, count int
+}
+
 var (
 	ringMu   sync.Mutex
-	ring     = make([]string, 0, ringSize)
+	ring     ringBuf
 	hookOnce sync.Once
 )
+
+// ringCapacity exposes the backing storage size for the bounded-memory test.
+func ringCapacity() int {
+	ringMu.Lock()
+	defer ringMu.Unlock()
+	return len(ring.buf)
+}
 
 // addLogToRing appends one timestamped entry to the ring buffer.
 func addLogToRing(line string) {
 	ringMu.Lock()
 	defer ringMu.Unlock()
-	if len(ring) == ringSize {
-		ring = ring[1:]
+	entry := time.Now().Format("15:04:05 ") + line
+	if ring.count < ringSize {
+		ring.buf[(ring.start+ring.count)%ringSize] = entry
+		ring.count++
+		return
 	}
-	ring = append(ring, time.Now().Format("15:04:05 ")+line)
+	ring.buf[ring.start] = entry
+	ring.start = (ring.start + 1) % ringSize
 }
 
 // AddLog appends an app-authored line to the same ring the engine's logrus
@@ -53,9 +69,9 @@ func (h *ringHook) Levels() []log.Level { return log.AllLevels }
 
 // joinRing renders the ring as newline-separated lines. Caller holds ringMu.
 func joinRing() string {
-	out := make([]byte, 0, 64*len(ring))
-	for _, l := range ring {
-		out = append(out, l...)
+	out := make([]byte, 0, 64*ring.count)
+	for i := 0; i < ring.count; i++ {
+		out = append(out, ring.buf[(ring.start+i)%ringSize]...)
 		out = append(out, '\n')
 	}
 	return string(out)

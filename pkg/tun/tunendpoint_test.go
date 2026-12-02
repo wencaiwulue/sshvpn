@@ -1,12 +1,14 @@
 package tun
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -69,6 +71,18 @@ func (h *captureHook) Fire(entry *log.Entry) error {
 }
 
 func (h *captureHook) Levels() []log.Level { return log.AllLevels }
+
+func (h *captureHook) matching(substr string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var matches []string
+	for _, message := range h.entries {
+		if strings.Contains(message, substr) {
+			matches = append(matches, message)
+		}
+	}
+	return matches
+}
 
 // waitUntil returns the first entry containing substr, or false on timeout.
 func (h *captureHook) waitUntil(substr string, timeout time.Duration) (string, bool) {
@@ -193,6 +207,267 @@ func TestTunEndpointDeadFiresOnPumpExit(t *testing.T) {
 	}
 }
 
+type pumpTUNDevice struct {
+	recordingTUNDevice
+	closed         chan struct{}
+	closeOnce      sync.Once
+	mu             sync.Mutex
+	packets        [][]byte
+	notify         chan struct{}
+	failNextWrite  error
+	shortNextWrite bool
+}
+
+func newPumpTUNDevice(mtu int) *pumpTUNDevice {
+	d := &pumpTUNDevice{closed: make(chan struct{}), notify: make(chan struct{}, 8)}
+	d.mtu = mtu
+	return d
+}
+
+func (d *pumpTUNDevice) Read([]byte, int) (int, error) {
+	<-d.closed
+	return 0, net.ErrClosed
+}
+
+func (d *pumpTUNDevice) Write(buf []byte, offset int) (int, error) {
+	d.mu.Lock()
+	err := d.failNextWrite
+	short := d.shortNextWrite
+	d.failNextWrite = nil
+	d.shortNextWrite = false
+	if err == nil && !short {
+		d.packets = append(d.packets, append([]byte(nil), buf[offset:]...))
+	}
+	d.mu.Unlock()
+	if err != nil || short {
+		return 0, err
+	}
+	select {
+	case d.notify <- struct{}{}:
+	default:
+	}
+	return len(buf) - offset, nil
+}
+
+func (d *pumpTUNDevice) Close() error {
+	d.closeOnce.Do(func() { close(d.closed) })
+	return nil
+}
+
+func (d *pumpTUNDevice) writtenPackets() [][]byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([][]byte(nil), d.packets...)
+}
+
+func TestTunEndpointDropsOversizedPacketAndContinues(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := newPumpTUNDevice(9000)
+	conn := &tunConn{ifce: d}
+	defer conn.Close()
+	ep, dead := NewTunEndpoint(ctx, conn, 9000)
+	defer ep.Close()
+	ep.Attach(nil)
+
+	oversized := bytes.Repeat([]byte{0x41}, 9001)
+	valid := bytes.Repeat([]byte{0x42}, 1500)
+	for _, packet := range [][]byte{oversized, valid} {
+		var list stack.PacketBufferList
+		list.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{
+			Payload: buffer.MakeWithData(packet),
+		}))
+		if n, err := ep.WritePackets(list); n != 1 || err != nil {
+			t.Fatalf("queueing packet: n=%d err=%v", n, err)
+		}
+	}
+
+	deadline := time.After(3 * time.Second)
+	for len(d.writtenPackets()) == 0 {
+		select {
+		case <-dead:
+			t.Fatal("oversized packet terminated the endpoint write pump")
+		case <-deadline:
+			t.Fatal("valid packet after oversized packet was not written")
+		case <-d.notify:
+		}
+	}
+	packets := d.writtenPackets()
+	if len(packets) != 1 || !bytes.Equal(packets[0], valid) {
+		t.Fatalf("device received packet lengths %v, want only the valid %d-byte packet", packetLengths(packets), len(valid))
+	}
+	select {
+	case <-dead:
+		t.Fatal("endpoint died after a per-packet write error")
+	default:
+	}
+}
+
+func TestTunEndpointRateLimitsPacketDropWarnings(t *testing.T) {
+	hook := &captureHook{notify: make(chan struct{}, 16)}
+	levelHooks := make(map[log.Level][]log.Hook)
+	for _, level := range log.AllLevels {
+		levelHooks[level] = []log.Hook{hook}
+	}
+	oldHooks := log.StandardLogger().ReplaceHooks(levelHooks)
+	defer log.StandardLogger().ReplaceHooks(oldHooks)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	device := newPumpTUNDevice(1500)
+	conn := &tunConn{ifce: device, mtu: 1500}
+	defer conn.Close()
+	ep, dead := NewTunEndpoint(ctx, conn, 1500)
+	defer ep.Close()
+	now := time.Unix(100, 0)
+	endpoint := ep.(*tunEndpoint)
+	endpoint.dropLogNow = func() time.Time { return now }
+	ep.Attach(nil)
+
+	queuePacket := func(payload []byte) {
+		t.Helper()
+		var list stack.PacketBufferList
+		list.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{
+			Payload: buffer.MakeWithData(payload),
+		}))
+		if n, err := ep.WritePackets(list); n != 1 || err != nil {
+			t.Fatalf("queueing packet: n=%d err=%v", n, err)
+		}
+	}
+	oversized := bytes.Repeat([]byte{0x41}, 1501)
+	valid := bytes.Repeat([]byte{0x42}, 1200)
+	for i := 0; i < 5; i++ {
+		queuePacket(oversized)
+	}
+	queuePacket(valid)
+
+	deadline := time.After(3 * time.Second)
+	for len(device.writtenPackets()) == 0 {
+		select {
+		case <-dead:
+			t.Fatal("packet errors terminated the endpoint")
+		case <-deadline:
+			t.Fatal("valid packet after dropped packets was not written")
+		case <-device.notify:
+		}
+	}
+	warnings := hook.matching("packet too large")
+	if len(warnings) != 1 {
+		t.Fatalf("got %d warnings for a five-packet drop burst, want 1: %v", len(warnings), warnings)
+	}
+	if !strings.Contains(warnings[0], "dropped 1 packet") {
+		t.Fatalf("first warning does not report its aggregate count: %q", warnings[0])
+	}
+
+	// The next drop after the interval logs the four suppressed drops plus
+	// itself. It does not emit another warning for each queued packet.
+	now = now.Add(packetDropLogInterval)
+	queuePacket(oversized)
+	queuePacket(valid)
+	for len(device.writtenPackets()) < 2 {
+		select {
+		case <-dead:
+			t.Fatal("packet errors terminated the endpoint")
+		case <-time.After(3 * time.Second):
+			t.Fatal("valid packet after aggregated drop was not written")
+		case <-device.notify:
+		}
+	}
+	warnings = hook.matching("packet too large")
+	if len(warnings) != 2 || !strings.Contains(warnings[1], "dropped 5 packet") {
+		t.Fatalf("aggregated warnings = %v, want a second warning reporting 5 drops", warnings)
+	}
+}
+
+func TestTunEndpointDropsShortWriteAndPacketOSErrors(t *testing.T) {
+	tests := []struct {
+		name  string
+		short bool
+		err   error
+	}{
+		{name: "short write", short: true},
+		{name: "invalid packet", err: syscall.EINVAL},
+		{name: "message too large", err: syscall.EMSGSIZE},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			d := newPumpTUNDevice(1500)
+			d.shortNextWrite = test.short
+			d.failNextWrite = test.err
+			conn := &tunConn{ifce: d, mtu: 1500}
+			defer conn.Close()
+			ep, dead := NewTunEndpoint(ctx, conn, 1500)
+			defer ep.Close()
+			ep.Attach(nil)
+
+			dropped := bytes.Repeat([]byte{0x41}, 100)
+			valid := bytes.Repeat([]byte{0x42}, 1200)
+			for _, packet := range [][]byte{dropped, valid} {
+				var list stack.PacketBufferList
+				list.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{
+					Payload: buffer.MakeWithData(packet),
+				}))
+				if n, err := ep.WritePackets(list); n != 1 || err != nil {
+					t.Fatalf("queueing packet: n=%d err=%v", n, err)
+				}
+			}
+
+			deadline := time.After(3 * time.Second)
+			for len(d.writtenPackets()) == 0 {
+				select {
+				case <-dead:
+					t.Fatal("per-packet write error terminated the endpoint")
+				case <-deadline:
+					t.Fatal("valid packet after per-packet error was not written")
+				case <-d.notify:
+				}
+			}
+			packets := d.writtenPackets()
+			if len(packets) != 1 || !bytes.Equal(packets[0], valid) {
+				t.Fatalf("device received packet lengths %v, want only the valid packet", packetLengths(packets))
+			}
+			select {
+			case <-dead:
+				t.Fatal("endpoint died after a per-packet write error")
+			default:
+			}
+		})
+	}
+}
+
+func TestTunConnWriteUsesMTUUpdatedThroughEndpoint(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := newPumpTUNDevice(1500)
+	conn := &tunConn{ifce: d, mtu: 1500}
+	ep, _ := NewTunEndpoint(ctx, conn, 1500)
+	defer ep.Close()
+
+	ep.SetMTU(9000)
+	payload := bytes.Repeat([]byte{0x42}, 2000)
+	n, err := conn.Write(payload)
+	if err != nil {
+		t.Fatalf("write after SetMTU(9000): %v", err)
+	}
+	if n != len(payload) {
+		t.Fatalf("write returned n=%d, want %d", n, len(payload))
+	}
+	packets := d.writtenPackets()
+	if len(packets) != 1 || !bytes.Equal(packets[0], payload) {
+		t.Fatalf("device received packet lengths %v, want the 2000-byte packet", packetLengths(packets))
+	}
+}
+
+func packetLengths(packets [][]byte) []int {
+	lengths := make([]int, len(packets))
+	for i := range packets {
+		lengths[i] = len(packets[i])
+	}
+	return lengths
+}
+
 // TestTunEndpointMTUFromConstructor pins the M4 plumbing at the tun layer:
 // the endpoint's MTU() must report the caller-supplied value (the engine's
 // Config.MTU / the VpnService MTU), not a hard-coded constant — gVisor sizes
@@ -207,4 +482,26 @@ func TestTunEndpointMTUFromConstructor(t *testing.T) {
 			t.Fatalf("MTU() = %d, want %d", got, mtu)
 		}
 	}
+}
+
+func TestTunEndpointMTUConcurrentAccess(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ep, _ := NewTunEndpoint(ctx, newErrConn(), 1500)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			ep.SetMTU(uint32(1280 + i%221))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			_ = ep.MTU()
+		}
+	}()
+	wg.Wait()
 }

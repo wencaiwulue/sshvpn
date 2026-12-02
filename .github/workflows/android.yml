@@ -3,7 +3,21 @@ name: Android
 on:
   push:
     branches: [master, main, "feat/**"]
+    paths:
+      - 'android/**'
+      - 'pkg/**'
+      - 'Makefile'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/android.yml'
   pull_request:
+    paths:
+      - 'android/**'
+      - 'pkg/**'
+      - 'Makefile'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/android.yml'
 
 jobs:
   build:
@@ -56,6 +70,9 @@ jobs:
         env:
           VERSION_NAME_OVERRIDE: ${{ github.ref_name }}
           VERSION_CODE_OVERRIDE: ${{ github.run_number }}
+
+      - name: Unit tests
+        run: cd android && gradle testDebugUnitTest
 
       - name: Verify arm64-only AAR
         run: |

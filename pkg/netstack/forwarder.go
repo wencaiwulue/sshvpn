@@ -2,7 +2,12 @@ package netstack
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
+	"os"
+	"sync"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -11,6 +16,49 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
+
+const udpIdleTimeoutDefault = 60 * time.Second
+
+// udpIdleTimeout is a variable so tests can exercise idle reaping quickly.
+var udpIdleTimeout = udpIdleTimeoutDefault
+
+// idleConn resets a read deadline before every read and write. Once neither
+// direction has made progress for udpIdleTimeout, the blocked read fails and
+// the existing copy-loop close propagation tears down the whole UDP flow.
+type idleConn struct {
+	net.Conn
+	timeout time.Duration
+}
+
+func newIdleConn(conn net.Conn) *idleConn {
+	// A flow's timeout is immutable. Apart from making the setting consistent
+	// across both copy loops, this lets tests restore the override without
+	// racing goroutines that are still unwinding their previous flow.
+	return &idleConn{Conn: conn, timeout: udpIdleTimeout}
+}
+
+func (c *idleConn) arm() {
+	_ = c.SetReadDeadline(time.Now().Add(c.timeout))
+}
+
+func (c *idleConn) Read(b []byte) (int, error) {
+	c.arm()
+	n, err := c.Conn.Read(b)
+	if err != nil && errors.Is(err, os.ErrDeadlineExceeded) {
+		return 0, fmt.Errorf("udp flow idle for %s: %w", c.timeout, err)
+	}
+	return n, err
+}
+
+func (c *idleConn) Write(b []byte) (int, error) {
+	c.arm()
+	return c.Conn.Write(b)
+}
+
+var flowBufPool = sync.Pool{New: func() any {
+	b := make([]byte, 64*1024)
+	return &b
+}}
 
 // Router decides per flow whether to dial directly or via the tunnel.
 type Router interface {
@@ -52,6 +100,8 @@ func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) fun
 			return
 		}
 		conn := gonet.NewTCPConn(w, endpoint)
+		// gVisor forwarder callbacks have no context; dialRemote passes this
+		// background context through to the tunnel dialer unchanged.
 		remote, err := dialRemote(context.Background(), "tcp", r, d, dd, ProtoTCP, id)
 		if err != nil {
 			log.Debugf("[TUN-TCP] dial %s: %v", target, err)
@@ -84,8 +134,10 @@ func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onA
 			log.Debugf("[TUN-UDP] create endpoint: %v", terr)
 			return false
 		}
+		conn := gonet.NewUDPConn(w, endpoint)
 		go func() {
-			conn := gonet.NewUDPConn(w, endpoint)
+			// gVisor forwarder callbacks have no context; dialRemote passes this
+			// background context through to the tunnel dialer unchanged.
 			remote, err := dialRemote(context.Background(), "udp", r, d, dd, ProtoUDP, id)
 			if err != nil {
 				log.Debugf("[TUN-UDP] dial %s: %v", Target(id), err)
@@ -127,6 +179,10 @@ func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, d
 // serveUDPConn pipes a gVisor UDP endpoint against a remote conn. Direct
 // connections pass datagrams natively; tunnel connections use framing.
 func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
+	// Preserve native datagram semantics for direct UDP before wrapping the
+	// conn; tunnel streams retain their length-prefixed framing.
+	packetConn := isPacketConn(remote)
+	remote = newIdleConn(remote)
 	defer conn.Close()
 	defer remote.Close()
 	go func() {
@@ -138,14 +194,16 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 		// call twice; the second call just returns net.ErrClosed). Mirror of
 		// the task-6 fix in handler.go.
 		defer remote.Close()
-		buf := make([]byte, MaxDatagram)
+		bufp := flowBufPool.Get().(*[]byte)
+		defer flowBufPool.Put(bufp)
+		buf := (*bufp)[:]
 		for {
 			n, err := conn.Read(buf)
 			if err != nil {
 				return
 			}
 			var werr error
-			if isPacketConn(remote) {
+			if packetConn {
 				_, werr = remote.Write(buf[:n])
 			} else {
 				werr = WriteDatagram(remote, buf[:n])
@@ -155,10 +213,15 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 			}
 		}
 	}()
-	buf := make([]byte, MaxDatagram)
+	var buf []byte
+	if packetConn {
+		bufp := flowBufPool.Get().(*[]byte)
+		defer flowBufPool.Put(bufp)
+		buf = (*bufp)[:]
+	}
 	for {
 		var data []byte
-		if isPacketConn(remote) {
+		if packetConn {
 			n, err := remote.Read(buf)
 			if err != nil {
 				return
@@ -171,7 +234,9 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 			}
 			data = d
 		}
-		onAnswer(data)
+		if onAnswer != nil {
+			onAnswer(data)
+		}
 		if _, err := conn.Write(data); err != nil {
 			return
 		}

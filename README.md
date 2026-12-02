@@ -132,6 +132,12 @@ also changed with v1.1.0 (yamux + protocol byte + explicit UDP framing), so
 **the client and the server must be the same version**; an old client works
 with an old server, but not with a new one.
 
+### CLI failure behavior
+
+Invalid modes such as `--mode bogus` are rejected with an error; the client
+does not silently fall back to global mode. If the tunnel dies, the CLI logs
+`tunnel closed` before exiting with a non-zero status.
+
 ## Functions
 
 ### Connect to remote ssh server network
@@ -313,15 +319,28 @@ the upload rather than shipping an unsigned, non-installable artifact.
 
 ## Security
 
-**Host key verification is not performed.** The SSH connection currently
-accepts any server host key (equivalent to `ssh -o StrictHostKeyChecking=no`).
-User authentication is still fully enforced (password / key / GSSAPI), but an
-on-path attacker who can intercept the connection can impersonate the SSH
-server (MITM) and transparently capture or modify all VPN traffic — strictly
-weaker than what the `ssh` CLI gives you. Until host-key pinning against
-`known_hosts` lands (planned for v1.2), run sship only over trusted networks,
-or restrict exposure at the sshd layer (SSH host certificates, allow-listing,
-or a dedicated port-forwarding jump host).
+### SSH host-key verification
+
+The CLI checks the server key against `~/.ssh/known_hosts` by default. Set
+`--known-hosts-path` (YAML: `known-hosts-path`) to use another file. If the
+host is already listed, a changed key is a fatal error and the connection is
+refused. If the host is not listed, v1.2 accepts it for compatibility but logs
+a warning containing its SHA256 fingerprint. To pin an unknown host, verify
+that fingerprint through a trusted channel, then add the host with
+`ssh-keyscan` (for example, `ssh-keyscan -p 22 example.com >> ~/.ssh/known_hosts`).
+
+`--insecure-skip-host-key-check` (YAML:
+`insecure-skip-host-key-check: true`) restores the legacy accept-anything
+behavior. This disables protection against server impersonation and should only
+be used when you understand the risk.
+
+The Android app uses per-profile trust on first use (TOFU): after the first
+successful connection it stores the server's SHA256 fingerprint in the profile,
+and later connections must present the same key. A changed key fails with a
+"host key changed" error. If the server key was replaced intentionally, open
+**Profiles → Edit**, tap **Clear host key pin**, save, and reconnect to trust
+the new key. As with any TOFU system, make the first connection on a trusted
+network or verify the displayed fingerprint independently.
 
 ## Development and testing
 

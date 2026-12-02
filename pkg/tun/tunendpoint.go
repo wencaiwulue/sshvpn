@@ -2,8 +2,13 @@ package tun
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
 
 	"github.com/google/gopacket/layers"
 	log "github.com/sirupsen/logrus"
@@ -20,6 +25,8 @@ import (
 
 var _ stack.LinkEndpoint = (*tunEndpoint)(nil)
 
+const packetDropLogInterval = 10 * time.Second
+
 // tunEndpoint /Users/naison/go/pkg/mod/gvisor.dev/gvisor@v0.0.0-20220422052705-39790bd3a15a/pkg/tcpip/link/tun/device.go:122
 type tunEndpoint struct {
 	ctx      context.Context
@@ -29,14 +36,22 @@ type tunEndpoint struct {
 	// mtu is the caller-configured link MTU (engine Config.MTU / the
 	// VpnService MTU on Android), NOT a fixed constant: gVisor sizes its
 	// segments from MTU(), and frames larger than the real device MTU are
-	// dropped silently by the kernel.
-	mtu uint32
+	// dropped silently by the kernel. For tunConn this atomic is shared with
+	// the connection's write-side packet validation.
+	mtu *atomic.Uint32
 	// dead closes exactly once, when either pump goroutine exits
 	// (whatever the reason: TUN conn closed under us, a failed
 	// tun.Write, or ctx cancellation). Callers observe it to detect a
 	// dead link — the stack itself keeps running.
 	dead     chan struct{}
 	deadOnce sync.Once
+
+	// Packet-drop diagnostics are owned by the queue->tun pump goroutine.
+	// Suppressed drops are aggregated into the next warning after the interval.
+	dropLogInterval time.Duration
+	dropLogLast     time.Time
+	dropLogPending  int
+	dropLogNow      func() time.Time
 }
 
 // markDead closes the endpoint's dead channel exactly once. It is deferred
@@ -44,6 +59,28 @@ type tunEndpoint struct {
 // pumps die.
 func (e *tunEndpoint) markDead() {
 	e.deadOnce.Do(func() { close(e.dead) })
+}
+
+func isPacketWriteError(err error) bool {
+	var packetErr *packetWriteError
+	return errors.As(err, &packetErr) ||
+		errors.Is(err, io.ErrShortWrite) ||
+		errors.Is(err, syscall.EINVAL) ||
+		errors.Is(err, syscall.EMSGSIZE)
+}
+
+// logPacketDrop emits at most one warning per interval. The count includes the
+// current drop and every drop suppressed since the previous warning.
+func (e *tunEndpoint) logPacketDrop(err error) {
+	now := e.dropLogNow()
+	e.dropLogPending++
+	if !e.dropLogLast.IsZero() && now.Sub(e.dropLogLast) < e.dropLogInterval {
+		return
+	}
+	count := e.dropLogPending
+	e.dropLogPending = 0
+	e.dropLogLast = now
+	log.Warnf("[TUN] dropped %d packet(s); last write error: %v", count, err)
 }
 
 // WritePackets writes packets. Must not be called with an empty list of
@@ -60,7 +97,7 @@ func (e *tunEndpoint) WritePackets(p stack.PacketBufferList) (int, tcpip.Error) 
 // backing device; when such a physical network doesn't exist, the limit is
 // generally 64k, which includes the maximum size of an IP packet.
 func (e *tunEndpoint) MTU() uint32 {
-	return e.mtu
+	return e.mtu.Load()
 }
 
 // MaxHeaderLength returns the maximum size the data link (and
@@ -109,10 +146,17 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				bb := read.ToView().AsSlice()
 				_, err := e.tun.Write(bb)
 				if err != nil {
+					if isPacketWriteError(err) {
+						// Malformed/oversized packets, short writes, and the OS's
+						// per-packet EINVAL/EMSGSIZE errors drop only this datagram.
+						// Device-closed and other connection errors remain fatal.
+						e.logPacketDrop(err)
+						continue
+					}
 					// The TUN conn can be closed under us (e.g. Android
 					// closing the VpnService fd). The data path must never
-					// take the process down (v1.1.0 spec: no log.Fatal in
-					// the data path) — log and stop the pump.
+					// take the process down (v1.1.0 spec: no process-exit
+					// logging in the data path) — log and stop the pump.
 					log.Errorf("[TUN] failed to write data to tun device: %v", err)
 					return
 				}
@@ -231,10 +275,10 @@ func (e *tunEndpoint) ParseHeader(pkt *stack.PacketBuffer) bool {
 	return true
 }
 
-// SetMTU updates the maximum transmission unit for the endpoint. Keep the
-// local copy in sync so MTU() stays the single source of truth.
+// SetMTU updates the maximum transmission unit for the endpoint and, through
+// the shared atomic, tunConn's write-side validation at the same time.
 func (e *tunEndpoint) SetMTU(mtu uint32) {
-	e.mtu = mtu
+	e.mtu.Store(mtu)
 	e.endpoint.SetMTU(mtu)
 }
 
@@ -264,12 +308,25 @@ func (e *tunEndpoint) SetOnCloseAction(func()) {
 // pumps start in Attach; until then the channel never closes.
 func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) (stack.LinkEndpoint, <-chan struct{}) {
 	addr, _ := tcpip.ParseMACAddress("02:03:03:04:05:06")
+	if mtu == 0 {
+		mtu = defaultTunMTU
+	}
+	mtuState := new(atomic.Uint32)
+	if conn, ok := tun.(*tunConn); ok {
+		if conn.mtuState == nil {
+			conn.mtuState = new(atomic.Uint32)
+		}
+		mtuState = conn.mtuState
+	}
+	mtuState.Store(mtu)
 	e := &tunEndpoint{
-		ctx:      ctx,
-		tun:      tun,
-		mtu:      mtu,
-		endpoint: channel.New(1024, mtu, addr),
-		dead:     make(chan struct{}),
+		ctx:             ctx,
+		tun:             tun,
+		mtu:             mtuState,
+		endpoint:        channel.New(1024, mtu, addr),
+		dead:            make(chan struct{}),
+		dropLogInterval: packetDropLogInterval,
+		dropLogNow:      time.Now,
 	}
 	return e, e.dead
 }

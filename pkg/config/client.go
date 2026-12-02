@@ -71,6 +71,9 @@ func (c *ClientConfig) Apply() error {
 	}
 	if lvl, err := log.ParseLevel(c.LogLevel); err == nil {
 		log.SetLevel(lvl)
+	} else {
+		log.SetLevel(log.InfoLevel)
+		log.Warnf("invalid log-level %q, using info", c.LogLevel)
 	}
 	return nil
 }

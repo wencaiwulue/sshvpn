@@ -68,6 +68,9 @@ class SshipVpnService : VpnService() {
     private var engine: Engine? = null
     private var profile: Profile? = null
     private var connectJob: Job? = null
+    // Changes only when a Connect/Disconnect cycle is replaced. TOFU updates
+    // the mutable profile fields without changing this supersession token.
+    private var connectGeneration = 0L
 
     // Protects the app's own sockets (SSH, PAC-direct) from being routed
     // into the VPN — the classic Android VPN routing loop. gomobile turns
@@ -85,11 +88,11 @@ class SshipVpnService : VpnService() {
 
     // Callbacks arrive on a mobile-owned goroutine. Each connect cycle gets
     // its own listener so a dying engine cannot act on a newer cycle.
-    private fun listenerFor(owner: Engine, p: Profile) = object : EventListener {
+    private fun listenerFor(owner: Engine, p: Profile, generation: Long) = object : EventListener {
         override fun onConnected() { /* state handled in the connect flow */ }
 
         override fun onDisconnected(reason: String) {
-            scope.launch { handleDisconnect(owner, p, reason) }
+            scope.launch { handleDisconnect(owner, p, generation, reason) }
         }
     }
 
@@ -103,8 +106,18 @@ class SshipVpnService : VpnService() {
             ACTION_CONNECT -> {
                 val raw = intent.getStringExtra(EXTRA_PROFILE)
                 if (raw != null) {
-                    val p = Profile.fromJson(JSONObject(raw))
-                    startAsForeground("Connecting… ${p.name}")
+                    val p = try {
+                        Profile.fromJson(JSONObject(raw))
+                    } catch (e: Exception) {
+                        // Intent extras cross a process/service boundary and can
+                        // be stale or corrupt. Never let schema/JSON exceptions
+                        // escape onto Android's main thread.
+                        val reason = "Invalid profile data; edit and save the profile again"
+                        startAsForeground("Connection failed")
+                        scope.launch { failConnect(reason) }
+                        return START_NOT_STICKY
+                    }
+                    startAsForeground("Connecting… ${p.displayName}")
                     scope.launch { replaceConnectCycle(p) }
                 } else {
                     startPersistedConnect()
@@ -139,7 +152,7 @@ class SshipVpnService : VpnService() {
                 stopSelf()
                 return@launch
             }
-            notify("Connecting… ${p.name}")
+            notify("Connecting… ${p.displayName}")
             replaceConnectCycle(p)
         }
     }
@@ -150,20 +163,37 @@ class SshipVpnService : VpnService() {
         // always-on restart) supersedes whatever cycle is running.
         connectJob?.cancel()
         teardown()
+        val generation = ++connectGeneration
         profile = p
-        connectJob = scope.launch { connectWithRetry(p, resumed = false) }
+        connectJob = scope.launch { connectWithRetry(p, generation, resumed = false) }
+    }
+
+    /** End a malformed-intent cycle without crashing or retrying stale data. */
+    private fun failConnect(reason: String) {
+        connectJob?.cancel()
+        connectGeneration++
+        profile = null
+        teardown()
+        VpnController.update(VpnState.Failed(reason))
+        notify("Failed: $reason")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     /** Runs only on the service's confined dispatcher. */
     private fun disconnect() {
         Mobile.addLog("app: disconnect requested")
         connectJob?.cancel()
+        connectGeneration++
         profile = null
         teardown()
         VpnController.update(VpnState.Disconnected)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
+
+    private fun isCurrentCycle(p: Profile, generation: Long): Boolean =
+        profile?.id == p.id && connectGeneration == generation
 
     /**
      * The single reconnect loop. A fresh connect (`resumed = false`) tries
@@ -174,7 +204,7 @@ class SshipVpnService : VpnService() {
      * [MAX_ATTEMPTS] total attempts with exponential backoff, then park in
      * Failed for a manual retry.
      */
-    private suspend fun connectWithRetry(p: Profile, resumed: Boolean) {
+    private suspend fun connectWithRetry(p: Profile, generation: Long, resumed: Boolean) {
         var attempt = 1
         var backoffMs = BASE_BACKOFF_MS
         var immediate = !resumed
@@ -182,23 +212,25 @@ class SshipVpnService : VpnService() {
         while (attempt <= MAX_ATTEMPTS) {
             // A queued profile switch supersedes this loop even if its job
             // cancellation arrived while a blocking JNI call was in flight.
-            if (profile != p) return
+            // Host-key pinning only updates fields; it is not a profile switch.
+            if (!isCurrentCycle(p, generation)) return
+            val attemptProfile = profile ?: return
             if (immediate) {
                 immediate = false
             } else {
-                VpnController.update(VpnState.Reconnecting(p.name, attempt))
+                VpnController.update(VpnState.Reconnecting(attemptProfile.displayName, attempt))
                 delay(backoffMs)
                 backoffMs = minOf(backoffMs * 2, MAX_BACKOFF_MS)
-                if (profile != p) return
+                if (!isCurrentCycle(p, generation)) return
             }
-            val err = connectOnce(p)
+            val err = connectOnce(attemptProfile, generation)
             if (err == null) return
             last = err
             Mobile.addLog("app: connect attempt $attempt failed: ${humanReason(err)}")
             if (!isRetriable(err)) break
             attempt++
         }
-        if (profile != p) return
+        if (!isCurrentCycle(p, generation)) return
         val reason = if (last == null || isRetriable(last)) {
             "reconnect failed after $MAX_ATTEMPTS attempts: ${last?.let { humanReason(it) } ?: "unknown error"}"
         } else {
@@ -214,8 +246,8 @@ class SshipVpnService : VpnService() {
      * (state == Connected) or the failure exception for the caller to
      * classify.
      */
-    private suspend fun connectOnce(p: Profile): Exception? {
-        VpnController.update(VpnState.Preparing(p.name))
+    private suspend fun connectOnce(p: Profile, generation: Long): Exception? {
+        VpnController.update(VpnState.Preparing(p.displayName))
         val eng = Engine()
         // Publish before the blocking bridge call: disconnect/revoke and a
         // replacement profile must be able to Stop this exact engine. The
@@ -229,10 +261,20 @@ class SshipVpnService : VpnService() {
             // A superseded/cancelled cycle must not proceed to establish,
             // even if Prepare returned successfully after Stop was requested.
             currentCoroutineContext().ensureActive()
-            if (engine !== eng || profile != p) {
+            if (engine !== eng || !isCurrentCycle(p, generation)) {
                 throw CancellationException("VPN connect cycle superseded")
             }
-            VpnController.update(VpnState.Connecting(p.name))
+            val activeProfile = trustHostKeyOnFirstUse(p, eng)
+            if (engine === eng && isCurrentCycle(p, generation)) {
+                // Keep reconnects in this service session pinned too; the durable
+                // store was already updated by trustHostKeyOnFirstUse.
+                profile = activeProfile
+            }
+            currentCoroutineContext().ensureActive()
+            if (engine !== eng || !isCurrentCycle(p, generation)) {
+                throw CancellationException("VPN connect cycle superseded")
+            }
+            VpnController.update(VpnState.Connecting(activeProfile.displayName))
             val builder = Builder()
                 .setSession("sship")
                 .setMtu(MTU)
@@ -262,12 +304,12 @@ class SshipVpnService : VpnService() {
             // owns it on success; Kotlin retains no closeable raw-fd wrapper.
             val rawFd = fd.detachFd()
             fd = null
-            eng.start(rawFd, MTU, listenerFor(eng, p))
+            eng.start(rawFd, MTU, listenerFor(eng, activeProfile, generation))
             currentCoroutineContext().ensureActive()
             engine = eng
-            VpnController.update(VpnState.Connected(p.name, System.currentTimeMillis()))
+            VpnController.update(VpnState.Connected(activeProfile.displayName, System.currentTimeMillis()))
             Mobile.addLog("app: VPN connected")
-            notify("Connected · ${p.name}")
+            notify("Connected · ${activeProfile.displayName}")
             return null
         } catch (ce: CancellationException) {
             cleanupFailedCycle(eng, fd)
@@ -276,6 +318,27 @@ class SshipVpnService : VpnService() {
             cleanupFailedCycle(eng, fd)
             return e
         }
+    }
+
+    /** Persist the first accepted key so every later connection must match it. */
+    private suspend fun trustHostKeyOnFirstUse(p: Profile, eng: Engine): Profile {
+        if (p.hostKeyPin.isNotEmpty()) return p
+        val fingerprint = eng.hostKeyFingerprint()
+        if (fingerprint.isEmpty()) {
+            throw IOException("SSH host key fingerprint unavailable after connect")
+        }
+        // TOFU: trust this first accepted host key only after Prepare succeeds.
+        // Merge into the latest generation instead of replacing the profile
+        // from this potentially stale pre-Prepare snapshot.
+        return ProfilesStore.mergeHostKeyPin(
+            applicationContext, p.id, p.generation, fingerprint,
+        ).fold(
+            onSuccess = { pinned ->
+                Mobile.addLog("app: pinned SSH host key $fingerprint for profile ${p.displayName}")
+                pinned
+            },
+            onFailure = { throw it },
+        )
     }
 
     /**
@@ -296,16 +359,21 @@ class SshipVpnService : VpnService() {
      * tun.Write ends the session with "link closed"). Reconnect through
      * the same single loop — unless the user stopped it.
      */
-    private suspend fun handleDisconnect(owner: Engine, disconnectedProfile: Profile, reason: String) {
+    private suspend fun handleDisconnect(
+        owner: Engine,
+        disconnectedProfile: Profile,
+        generation: Long,
+        reason: String,
+    ) {
         // Ignore a late Done event from an engine superseded by Connect,
         // Disconnect, Revoke, or a failed attempt. Check before tracking this
         // coroutine so a stale callback cannot replace the current connectJob.
-        if (engine !== owner || profile != disconnectedProfile) return
+        if (engine !== owner || !isCurrentCycle(disconnectedProfile, generation)) return
         connectJob = currentCoroutineContext()[Job]
         val p = profile ?: return
         teardown()
         if (reason == REASON_STOPPED) return // user-initiated Stop — no reconnect
-        connectWithRetry(p, resumed = true)
+        connectWithRetry(p, generation, resumed = true)
     }
 
     /** Stop the active engine. Go exclusively owns and closes a detached fd. */
@@ -319,6 +387,7 @@ class SshipVpnService : VpnService() {
         setUser(p.user)
         setPassword(p.password)
         setKeyfile(p.keyfilePath)
+        setHostKeyPin(p.hostKeyPin)
         setMode(p.mode)
         setPac(p.pac)
         setPort(p.port)
@@ -327,9 +396,13 @@ class SshipVpnService : VpnService() {
         setMTU(MTU)
     }
 
-    private fun humanReason(e: Exception): String {
+    internal fun humanReason(e: Exception): String {
         val msg = e.message ?: e.toString()
         return when {
+            e is ProfileGenerationMismatchException ->
+                "Profile changed while connecting; reconnect to use the latest settings"
+            e is ProfileNotFoundException ->
+                "Profile was deleted while connecting; reconnect with another saved profile"
             e is VpnPermissionDeniedException -> VPN_CONSENT_GUIDANCE
             isAuthFailure(msg) -> "Authentication failed — check the password or key"
             msg.contains("connect: connection refused", ignoreCase = true) ->
@@ -349,7 +422,10 @@ class SshipVpnService : VpnService() {
 
     // Permanent authentication, consent, and local configuration failures do
     // not self-heal. Transient network/tunnel failures use the bounded backoff.
-    private fun isRetriable(e: Exception): Boolean {
+    internal fun isRetriable(e: Exception): Boolean {
+        // The merge failed against an edited/deleted store generation. Retrying
+        // would reuse this cycle's unchanged stale snapshot and can never heal.
+        if (e is ProfileGenerationMismatchException || e is ProfileNotFoundException) return false
         if (e is VpnPermissionDeniedException) return false
         val msg = e.message ?: return false
         if (isAuthFailure(msg)) return false
@@ -362,6 +438,7 @@ class SshipVpnService : VpnService() {
             "parse PAC ",
             "invalid mode ",
             "remote DNS is loopback-only",
+            "host key changed",
             "no such host",
             "missing port in address",
             "too many colons in address",

@@ -4,7 +4,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,7 +22,10 @@ func TestEngineE2E(t *testing.T) {
 	defer cancel()
 
 	cfg := Config{
-		SSH:  ssh.SshConfig{Addr: "127.0.0.1:2223", User: "root", Password: "testpassword"},
+		SSH: ssh.SshConfig{
+			Addr: "127.0.0.1:2223", User: "root", Password: "testpassword",
+			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		},
 		Port: 56788,
 		MTU:  1500,
 	}
@@ -54,6 +59,53 @@ func TestEngineE2E(t *testing.T) {
 	_ = a.Close()
 }
 
+func TestPrepareAfterSuccessfulPrepare(t *testing.T) {
+	e := New()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cfg := Config{
+		SSH: ssh.SshConfig{
+			Addr: "127.0.0.1:2223", User: "root", Password: "testpassword",
+			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		},
+		Port: 56788,
+		MTU:  1500,
+	}
+	if err := e.Prepare(ctx, cfg, nil); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	defer e.Close()
+
+	err := e.Prepare(ctx, cfg, nil)
+	if !errors.Is(err, ErrAlreadyPrepared) {
+		t.Fatalf("second Prepare error = %v, want ErrAlreadyPrepared", err)
+	}
+	select {
+	case <-e.session.CloseChan():
+		t.Fatal("rejected Prepare closed the first session")
+	default:
+	}
+
+	// The rejected call must leave the original engine usable.
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	if err := e.Start(a); err != nil {
+		t.Fatalf("start after rejected Prepare: %v", err)
+	}
+	select {
+	case err := <-e.Done():
+		t.Fatalf("engine exited after rejected Prepare: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	e.Stop()
+	select {
+	case <-e.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not unblock Done")
+	}
+}
+
 // TestEngineLinkClosedFiresDoneE2E is the I1 regression against the real
 // stack: the TUN conn dies (the deadConn read fails once closed) while the
 // SSH tunnel is alive and Stop is never called — Done must fire with "link
@@ -64,7 +116,10 @@ func TestEngineLinkClosedFiresDoneE2E(t *testing.T) {
 	defer cancel()
 
 	cfg := Config{
-		SSH:  ssh.SshConfig{Addr: "127.0.0.1:2223", User: "root", Password: "testpassword"},
+		SSH: ssh.SshConfig{
+			Addr: "127.0.0.1:2223", User: "root", Password: "testpassword",
+			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		},
 		Port: 56788,
 		MTU:  1500,
 	}

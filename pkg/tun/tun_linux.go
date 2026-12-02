@@ -100,11 +100,7 @@ func createTun(cfg Config) (conn net.Conn, itf *net.Interface, err error) {
 		return
 	}
 
-	conn = &tunConn{
-		ifce:  device,
-		addr:  &net.IPAddr{IP: ipv4},
-		addr6: &net.IPAddr{IP: ipv6},
-	}
+	conn = newTunConn(device, mtu, &net.IPAddr{IP: ipv4}, &net.IPAddr{IP: ipv6})
 	return
 }
 
@@ -114,23 +110,26 @@ func addTunRoutes(ifName string, routes ...Route) error {
 			continue
 		}
 		// iproute2 needs the -6 flag to install an IPv6 route into the
-		// right table; `ip route add` auto-detects it on modern versions,
+		// right table; `ip route replace` auto-detects it on modern versions,
 		// but pass it explicitly for older ones.
-		family := ""
-		if route.Dst.IP.To4() == nil {
-			family = "-6"
-		}
-		cmd := fmt.Sprintf("ip %s route add %s dev %s", family, route.Dst.String(), ifName)
+		args := ipRouteArgs(route, ifName)
+		cmd := strings.Join(args, " ")
 		log.Debugf("[tun] %s", cmd)
-		args := strings.Fields(cmd)
 		out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
-		// Tolerate a route that already exists, like the old netlink
-		// helper did (syscall.EEXIST).
-		if err != nil && !strings.Contains(strings.ToLower(string(out)), "file exists") {
+		if err != nil {
 			return fmt.Errorf("%s: %v: %s", cmd, err, strings.TrimSpace(string(out)))
 		}
 	}
 	return nil
+}
+
+// ipRouteArgs builds an idempotent route replacement command.
+func ipRouteArgs(route Route, ifName string) []string {
+	family := ""
+	if route.Dst.IP.To4() == nil {
+		family = "-6"
+	}
+	return strings.Fields(fmt.Sprintf("ip %s route replace %s dev %s", family, route.Dst.String(), ifName))
 }
 
 // ipCmd runs `ip <format>` and logs the command.

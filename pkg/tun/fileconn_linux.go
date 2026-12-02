@@ -133,10 +133,10 @@ func (d *noPIFileDevice) Close() error {
 
 // NewFileConn wraps an established raw-IP VpnService fd in the CLI's net.Conn
 // wrapper. Go's android GOOS also satisfies this linux build constraint. The
-// Builder configures addressing and MTU, so mtu is deliberately unused and no
-// setMTU ioctl or netlink monitor is involved. Real traffic verification is the
-// documented on-device smoke-test boundary.
-func NewFileConn(fd int, _ int) (net.Conn, error) {
+// Builder configures addressing and MTU. The supplied MTU is retained as the
+// packet-size limit, but no setMTU ioctl or netlink monitor is involved. Real
+// traffic verification is the documented on-device smoke-test boundary.
+func NewFileConn(fd int, mtu int) (net.Conn, error) {
 	if fd < 0 {
 		return nil, fmt.Errorf("invalid tun fd %d", fd)
 	}
@@ -144,5 +144,5 @@ func NewFileConn(fd int, _ int) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tun from fd %d: %w", fd, err)
 	}
-	return &tunConn{ifce: dev, addr: &net.IPAddr{}, addr6: &net.IPAddr{}}, nil
+	return newTunConn(dev, mtu, &net.IPAddr{}, &net.IPAddr{}), nil
 }

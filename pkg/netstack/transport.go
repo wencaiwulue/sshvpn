@@ -22,6 +22,10 @@ func DialTunnel(client *gossh.Client, addr string) (*yamux.Session, error) {
 	}
 	cfg := yamux.DefaultConfig()
 	cfg.KeepAliveInterval = keepAliveInterval
+	// Stream.Close is our request-half-close primitive. Its default close-wait
+	// would reset a still-readable stream after five minutes and discard a
+	// delayed response; the peer's EOF or a transport error ends the drain.
+	cfg.StreamCloseTimeout = 0
 	session, err := yamux.Client(conn, cfg)
 	if err != nil {
 		_ = conn.Close()
@@ -35,6 +39,10 @@ func DialTunnel(client *gossh.Client, addr string) (*yamux.Session, error) {
 func ServeTunnel(conn net.Conn) (*yamux.Session, error) {
 	cfg := yamux.DefaultConfig()
 	cfg.KeepAliveInterval = keepAliveInterval
+	// Stream.Close is our request-half-close primitive. Its default close-wait
+	// would reset a still-readable stream after five minutes and discard a
+	// delayed response; the peer's EOF or a transport error ends the drain.
+	cfg.StreamCloseTimeout = 0
 	session, err := yamux.Server(conn, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("yamux server: %w", err)

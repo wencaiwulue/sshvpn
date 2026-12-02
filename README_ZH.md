@@ -128,6 +128,10 @@ log-level: info
 v1.1.0 起隧道协议也发生变化（yamux + 协议字节 + 显式 UDP 分帧），因此
 **客户端与服务端必须同版本**；旧版客户端配旧版服务端仍可用，但不能与新版混用。
 
+### CLI 故障行为
+
+`--mode bogus` 等无效 mode 会报错，客户端不会静默回退到 global 模式。隧道意外断开时，CLI 会先记录 `tunnel closed` 日志，再以非零状态码退出。
+
 ## 功能
 
 ### 连接到远程 SSH server 的网络
@@ -293,13 +297,24 @@ secrets 时，它会记录提示并跳过上传，不会发布无法安装的未
 
 ## 安全性
 
-**当前不校验 SSH 主机密钥（host key）。** SSH 连接目前接受任意服务器主机
-密钥（等价于 `ssh -o StrictHostKeyChecking=no`）。用户认证（密码 / 密钥 /
-GSSAPI）仍然完整有效，但能够拦截链路的中间人攻击者可以冒充 SSH server
-（MITM），透明地截获或篡改全部 VPN 流量 —— 这比 `ssh` 命令行的默认保证要弱。
-在 v1.2 引入基于 `known_hosts` 的主机密钥校验之前，请仅在可信网络中使用
-sship，或在 sshd 层面收窄暴露面（SSH 主机证书、来源白名单、或专用的
-仅端口转发的跳板机）。
+### SSH 主机密钥校验
+
+CLI 默认根据 `~/.ssh/known_hosts` 校验服务器主机密钥；可通过
+`--known-hosts-path`（YAML：`known-hosts-path`）指定其他文件。如果主机已在
+文件中，密钥发生变化会直接报错并拒绝连接。如果主机不在文件中，v1.2 为保持
+兼容会接受连接，但记录包含 SHA256 指纹的警告。要固定未知主机的密钥，请先通过
+可信渠道核对指纹，再用 `ssh-keyscan` 添加记录（例如：
+`ssh-keyscan -p 22 example.com >> ~/.ssh/known_hosts`）。
+
+`--insecure-skip-host-key-check`（YAML：
+`insecure-skip-host-key-check: true`）可恢复旧版本接受任意主机密钥的行为。
+这会失去对服务器冒充和中间人攻击的防护，仅在明确理解风险时使用。
+
+Android App 使用按 profile 保存的 TOFU（首次使用信任）：首次成功连接后，会把
+服务器的 SHA256 指纹存入 profile，后续连接必须提供相同密钥。密钥变化时会报
+“host key changed” 错误。如果确实更换了服务器密钥，请打开
+**Profiles → Edit**，点击 **Clear host key pin**，保存后重新连接以信任新密钥。
+与所有 TOFU 机制一样，首次连接应在可信网络中进行，或独立核对显示的指纹。
 
 ## 开发与测试
 

@@ -26,6 +26,13 @@ func DialSshRemote(ctx context.Context, conf *SshConfig, stopChan <-chan struct{
 		}
 	}()
 
+	// Parse known_hosts once per top-level connection. The callback is inherited
+	// by every alias/ProxyJump hop instead of rereading the file for each hop.
+	callback := HostKeyCallback(conf)
+	withPolicy := *conf
+	withPolicy.HostKeyCallback = &HostKeyCallbackConfig{Callback: callback}
+	conf = &withPolicy
+
 	if conf.ConfigAlias != "" {
 		return conf.AliasRecursion(ctx, stopChan)
 	}
@@ -78,10 +85,10 @@ func JumpTo(ctx context.Context, bClient *gossh.Client, to SshConfig, stopChan <
 	var ncc gossh.Conn
 	var chans <-chan gossh.NewChannel
 	var reqs <-chan *gossh.Request
-	ncc, chans, reqs, err = gossh.NewClientConn(conn, to.Addr, &gossh.ClientConfig{
+	ncc, chans, reqs, err = gossh.NewClientConn(conn, hostKeyIdentity(&to), &gossh.ClientConfig{
 		User:            to.User,
 		Auth:            authMethod,
-		HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+		HostKeyCallback: HostKeyCallback(&to),
 		//BannerCallback:  ssh.BannerDisplayStderr(),
 		Timeout: sshDialTimeout,
 	})
@@ -128,6 +135,10 @@ func (conf SshConfig) JumpRecursion(ctx context.Context, stopChan <-chan struct{
 	// (the engine injects the protected dialer on the parent config).
 	// Dials from the bastion onwards run server-side and are unaffected.
 	sshConf.Dialer = conf.Dialer
+	// Apply the same verification policy to the first jump host as to the target.
+	sshConf.KnownHostsPath = conf.KnownHostsPath
+	sshConf.InsecureSkipHostKeyCheck = conf.InsecureSkipHostKeyCheck
+	sshConf.HostKeyCallback = conf.HostKeyCallback
 	var baseClient *gossh.Client
 	baseClient, err = DialSshRemote(ctx, sshConf, stopChan)
 	if err != nil {
@@ -200,10 +211,10 @@ func (conf SshConfig) Dial(ctx context.Context, stopChan <-chan struct{}) (clien
 			}
 		}
 	}()
-	c, chans, reqs, err := gossh.NewClientConn(conn, conf.Addr, &gossh.ClientConfig{
+	c, chans, reqs, err := gossh.NewClientConn(conn, hostKeyIdentity(&conf), &gossh.ClientConfig{
 		User:            conf.User,
 		Auth:            authMethod,
-		HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+		HostKeyCallback: HostKeyCallback(&conf),
 		//BannerCallback:  ssh.BannerDisplayStderr(),
 		Timeout: sshDialTimeout,
 	})

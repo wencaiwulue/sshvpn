@@ -22,6 +22,9 @@ class ProfileAlreadyExistsException(id: String) :
 class ProfileNotFoundException(id: String) :
     NoSuchElementException("Profile $id no longer exists")
 
+class ProfileGenerationMismatchException(id: String) :
+    IllegalStateException("Profile $id changed while the SSH host key was being pinned")
+
 object ProfilesStore {
     private val mutex = Mutex()
 
@@ -47,7 +50,14 @@ object ProfilesStore {
             val list = if (f.exists()) {
                 try {
                     val arr = JSONArray(f.readText())
-                    (0 until arr.length()).map { Profile.fromJson(arr.getJSONObject(it)) }
+                    (0 until arr.length()).mapNotNull { index ->
+                        try {
+                            Profile.fromJson(arr.getJSONObject(index))
+                        } catch (e: Exception) {
+                            Log.w("ProfilesStore", "Dropping invalid profile at index $index", e)
+                            null
+                        }
+                    }
                 } catch (e: org.json.JSONException) {
                     emptyList()
                 } catch (e: IOException) {
@@ -70,8 +80,34 @@ object ProfilesStore {
         submit(ctx, onComplete) { appCtx -> addTransaction(appCtx, p) }
     }
 
-    fun update(ctx: Context, p: Profile, onComplete: (Result<Unit>) -> Unit) {
-        submit(ctx, onComplete) { appCtx -> updateTransaction(appCtx, p) }
+    fun update(
+        ctx: Context,
+        p: Profile,
+        clearHostKeyPin: Boolean = false,
+        onComplete: (Result<Unit>) -> Unit,
+    ) {
+        submit(ctx, onComplete) { appCtx -> updateTransaction(appCtx, p, clearHostKeyPin) }
+    }
+
+    /**
+     * Merge only a first-use host-key pin into the latest profile. The expected
+     * generation prevents a slow SSH Prepare from writing into a profile that
+     * was edited or replaced while the connection was in flight.
+     */
+    suspend fun mergeHostKeyPin(
+        ctx: Context,
+        id: String,
+        expectedGeneration: Long,
+        hostKeyPin: String,
+    ): Result<Profile> {
+        val appCtx = ctx.applicationContext
+        return try {
+            mergeHostKeyPinTransaction(appCtx, id, expectedGeneration, hostKeyPin)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun delete(ctx: Context, id: String, onComplete: (Result<Unit>) -> Unit) {
@@ -117,29 +153,65 @@ object ProfilesStore {
     }
 
     private suspend fun addTransaction(ctx: Context, p: Profile): Result<Unit> = mutex.withLock {
+        val validationErrors = p.validationErrors()
+        if (validationErrors.isNotEmpty()) {
+            return@withLock Result.failure(InvalidProfileException(validationErrors))
+        }
         if (_profiles.value.any { it.id == p.id }) {
             return@withLock Result.failure(ProfileAlreadyExistsException(p.id))
         }
         commitState(ctx, _profiles.value + p, p.id)
     }
 
-    private suspend fun updateTransaction(ctx: Context, p: Profile): Result<Unit> = mutex.withLock {
+    private suspend fun updateTransaction(
+        ctx: Context,
+        p: Profile,
+        clearHostKeyPin: Boolean,
+    ): Result<Unit> = mutex.withLock {
+        val validationErrors = p.validationErrors()
+        if (validationErrors.isNotEmpty()) {
+            return@withLock Result.failure(InvalidProfileException(validationErrors))
+        }
         val previous = _profiles.value.firstOrNull { it.id == p.id }
             ?: return@withLock Result.failure(ProfileNotFoundException(p.id))
         // Compute from the latest list only after taking the transaction lock.
-        val updated = _profiles.value.map { if (it.id == p.id) p else it }
+        // An ordinary editor save cannot erase a pin stored by a background
+        // connection; only the editor's explicit clear action may do so.
+        val committed = p.copy(
+            hostKeyPin = if (clearHostKeyPin) "" else previous.hostKeyPin,
+            generation = previous.generation + 1,
+        )
+        val updated = _profiles.value.map { if (it.id == p.id) committed else it }
         val result = commitState(ctx, updated, _currentId.value)
         if (result.isSuccess) {
             // The new profile (and its paths) is already committed. Cleanup is
             // best effort and must not turn that success into a UI failure.
-            if (previous.keyfilePath != p.keyfilePath) {
+            if (previous.keyfilePath != committed.keyfilePath) {
                 bestEffortDeleteManagedFile(ctx, previous.keyfilePath, "Could not delete replaced key")
             }
-            if (previous.pac != p.pac) {
+            if (previous.pac != committed.pac) {
                 bestEffortDeleteManagedFile(ctx, previous.pac, "Could not delete replaced PAC file")
             }
         }
         result
+    }
+
+    private suspend fun mergeHostKeyPinTransaction(
+        ctx: Context,
+        id: String,
+        expectedGeneration: Long,
+        hostKeyPin: String,
+    ): Result<Profile> = mutex.withLock {
+        val latest = _profiles.value.firstOrNull { it.id == id }
+            ?: return@withLock Result.failure(ProfileNotFoundException(id))
+        if (latest.generation != expectedGeneration) {
+            return@withLock Result.failure(ProfileGenerationMismatchException(id))
+        }
+        val pinned = latest.copy(hostKeyPin = hostKeyPin, generation = latest.generation + 1)
+        val updated = _profiles.value.map { if (it.id == id) pinned else it }
+        // Paths and all other fields come from latest, so no imported key/PAC
+        // file becomes replaced or eligible for cleanup during this merge.
+        commitProfiles(ctx, updated).map { pinned }
     }
 
     private suspend fun deleteTransaction(ctx: Context, id: String): Result<Unit> = mutex.withLock {
@@ -174,6 +246,22 @@ object ProfilesStore {
         }
     }
 
+    /** Commit only profiles.json; selection and its durable file are untouched. */
+    private suspend fun commitProfiles(ctx: Context, updated: List<Profile>): Result<Unit> {
+        val previousProfiles = _profiles.value
+        return try {
+            withContext(Dispatchers.IO) { writeProfiles(ctx, updated) }
+            _profiles.value = updated
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            _profiles.value = previousProfiles
+            throw ce
+        } catch (e: Exception) {
+            _profiles.value = previousProfiles
+            Result.failure(e)
+        }
+    }
+
     /** Commit one in-memory snapshot to both files, or leave that snapshot unchanged. */
     private suspend fun commitState(
         ctx: Context,
@@ -195,6 +283,32 @@ object ProfilesStore {
             _profiles.value = previousProfiles
             _currentId.value = previousCurrent
             Result.failure(e)
+        }
+    }
+
+    /** Atomically replace only the profile list, rolling back a failed rename. */
+    private fun writeProfiles(ctx: Context, list: List<Profile>) {
+        val profilesFile = file(ctx)
+        val backup = File(ctx.filesDir, "profiles.json.bak")
+        val tmp = File(ctx.filesDir, "profiles.json.tmp")
+        var backupPrepared = false
+        var committed = false
+        try {
+            createBackup(profilesFile, backup)
+            backupPrepared = true
+            tmp.writeText(list.toJsonArray().toString())
+            replaceStagedFile(tmp, profilesFile)
+            committed = true
+        } catch (e: Exception) {
+            try {
+                if (backupPrepared) restoreBackup(backup, profilesFile)
+            } catch (rollbackError: Exception) {
+                e.addSuppressed(rollbackError)
+            }
+            throw e
+        } finally {
+            tmp.delete()
+            if (committed) backup.delete()
         }
     }
 
