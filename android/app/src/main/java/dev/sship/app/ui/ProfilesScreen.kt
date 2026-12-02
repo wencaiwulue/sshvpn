@@ -286,6 +286,7 @@ fun ProfileEditor(
     var user by rememberSaveable(initial.id) { mutableStateOf(initial.user) }
     var password by rememberSaveable(initial.id) { mutableStateOf(initial.password) }
     var keyfilePath by rememberSaveable(initial.id) { mutableStateOf(initial.keyfilePath) }
+    var hostKeyPin by rememberSaveable(initial.id) { mutableStateOf(initial.hostKeyPin) }
     var mode by rememberSaveable(initial.id) { mutableStateOf(initial.mode) }
     var pac by rememberSaveable(initial.id) { mutableStateOf(initial.pac) }
     var port by rememberSaveable(initial.id) { mutableStateOf(initial.port.toString()) }
@@ -413,6 +414,12 @@ fun ProfileEditor(
                 keyImportError?.let {
                     Text(it, color = MaterialTheme.colorScheme.error)
                 }
+                if (hostKeyPin.isNotEmpty()) {
+                    Text("Pinned SSH host key: $hostKeyPin", style = MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = !saving, onClick = { hostKeyPin = "" }) {
+                        Text("Clear host key pin")
+                    }
+                }
                 Row {
                     FilterChip(
                         selected = mode == "global",
@@ -454,6 +461,7 @@ fun ProfileEditor(
                         user = user,
                         password = password,
                         keyfilePath = keyfilePath,
+                        hostKeyPin = hostKeyPin,
                         mode = mode,
                         pac = pac,
                         port = requireNotNull(parsedPort),

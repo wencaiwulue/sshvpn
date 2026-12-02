@@ -84,6 +84,12 @@ func CmdClient() *cobra.Command {
 			if f.Changed("gssapi-cache") {
 				cfg.SSH.GSSAPICacheFile = sshConf.GSSAPICacheFile
 			}
+			if f.Changed("known-hosts-path") {
+				cfg.SSH.KnownHostsPath = sshConf.KnownHostsPath
+			}
+			if f.Changed("insecure-skip-host-key-check") {
+				cfg.SSH.InsecureSkipHostKeyCheck = sshConf.InsecureSkipHostKeyCheck
+			}
 			if err := cfg.Apply(); err != nil {
 				return err
 			}
@@ -126,4 +132,6 @@ func addSshFlags(cmd *cobra.Command, sshConf *ssh.SshConfig) {
 	cmd.Flags().StringVar(&sshConf.GSSAPIPassword, "gssapi-password", "", "GSSAPI password")
 	cmd.Flags().StringVar(&sshConf.GSSAPIKeytabConf, "gssapi-keytab", "", "GSSAPI keytab file path")
 	cmd.Flags().StringVar(&sshConf.GSSAPICacheFile, "gssapi-cache", "", "GSSAPI cache file path, use command `kinit -c /path/to/cache USERNAME@RELAM` to generate")
+	cmd.Flags().StringVar(&sshConf.KnownHostsPath, "known-hosts-path", "", "known_hosts file path (default ~/.ssh/known_hosts)")
+	cmd.Flags().BoolVar(&sshConf.InsecureSkipHostKeyCheck, "insecure-skip-host-key-check", false, "disable SSH host key verification (insecure)")
 }
