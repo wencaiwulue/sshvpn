@@ -50,7 +50,14 @@ object ProfilesStore {
             val list = if (f.exists()) {
                 try {
                     val arr = JSONArray(f.readText())
-                    (0 until arr.length()).map { Profile.fromJson(arr.getJSONObject(it)) }
+                    (0 until arr.length()).mapNotNull { index ->
+                        try {
+                            Profile.fromJson(arr.getJSONObject(index))
+                        } catch (e: Exception) {
+                            Log.w("ProfilesStore", "Dropping invalid profile at index $index", e)
+                            null
+                        }
+                    }
                 } catch (e: org.json.JSONException) {
                     emptyList()
                 } catch (e: IOException) {
