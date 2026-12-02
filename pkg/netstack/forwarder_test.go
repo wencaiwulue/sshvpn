@@ -165,6 +165,11 @@ type udpTestFlow struct {
 // whose UDP packets enter the real UDPForwarder, just as packets from TUN do.
 func newUDPForwarderTestStack(t *testing.T, dd DirectDialer, onAnswer func([]byte)) (*stack.Stack, *channel.Endpoint, udpTestFlow) {
 	t.Helper()
+	return newUDPForwarderTestStackWithRouter(t, staticRouter{direct: true}, nil, dd, onAnswer)
+}
+
+func newUDPForwarderTestStackWithRouter(t *testing.T, r Router, d TunnelDialer, dd DirectDialer, onAnswer func([]byte)) (*stack.Stack, *channel.Endpoint, udpTestFlow) {
+	t.Helper()
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
@@ -177,7 +182,7 @@ func newUDPForwarderTestStack(t *testing.T, dd DirectDialer, onAnswer func([]byt
 	s.SetPromiscuousMode(1, true)
 	s.SetSpoofing(1, true)
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
-	s.SetTransportProtocolHandler(udp.ProtocolNumber, UDPForwarder(s, staticRouter{direct: true}, nil, dd, onAnswer))
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, UDPForwarder(s, r, d, dd, onAnswer))
 	t.Cleanup(s.Destroy)
 	return s, ch, udpTestFlow{
 		src:     tcpip.AddrFromSlice(net.ParseIP("192.168.0.1").To4()),
