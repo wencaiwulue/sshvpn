@@ -2,6 +2,7 @@ package tun
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"time"
 
@@ -97,7 +98,7 @@ func (c *tunConn) Read(b []byte) (n int, err error) {
 
 func (c *tunConn) Write(b []byte) (n int, err error) {
 	if len(b) < device.MessageTransportHeaderSize {
-		return 0, err
+		return 0, fmt.Errorf("packet too short: %d < %d", len(b), device.MessageTransportHeaderSize)
 	}
 	bytes := make([]byte, config.LPoolSize)
 

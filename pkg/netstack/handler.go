@@ -93,11 +93,15 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 func pipe(a, b net.Conn) {
 	errChan := make(chan error, 2)
 	go func() {
-		_, err := io.Copy(b, a)
+		bufp := flowBufPool.Get().(*[]byte)
+		defer flowBufPool.Put(bufp)
+		_, err := io.CopyBuffer(b, a, (*bufp)[:])
 		errChan <- err
 	}()
 	go func() {
-		_, err := io.Copy(a, b)
+		bufp := flowBufPool.Get().(*[]byte)
+		defer flowBufPool.Put(bufp)
+		_, err := io.CopyBuffer(a, b, (*bufp)[:])
 		errChan <- err
 	}()
 	<-errChan

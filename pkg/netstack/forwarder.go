@@ -3,6 +3,7 @@ package netstack
 import (
 	"context"
 	"net"
+	"sync"
 
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -11,6 +12,11 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
+
+var flowBufPool = sync.Pool{New: func() any {
+	b := make([]byte, 64*1024)
+	return &b
+}}
 
 // Router decides per flow whether to dial directly or via the tunnel.
 type Router interface {
@@ -52,6 +58,8 @@ func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) fun
 			return
 		}
 		conn := gonet.NewTCPConn(w, endpoint)
+		// gVisor forwarder callbacks have no context; dialRemote passes this
+		// background context through to the tunnel dialer unchanged.
 		remote, err := dialRemote(context.Background(), "tcp", r, d, dd, ProtoTCP, id)
 		if err != nil {
 			log.Debugf("[TUN-TCP] dial %s: %v", target, err)
@@ -84,8 +92,10 @@ func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onA
 			log.Debugf("[TUN-UDP] create endpoint: %v", terr)
 			return false
 		}
+		conn := gonet.NewUDPConn(w, endpoint)
 		go func() {
-			conn := gonet.NewUDPConn(w, endpoint)
+			// gVisor forwarder callbacks have no context; dialRemote passes this
+			// background context through to the tunnel dialer unchanged.
 			remote, err := dialRemote(context.Background(), "udp", r, d, dd, ProtoUDP, id)
 			if err != nil {
 				log.Debugf("[TUN-UDP] dial %s: %v", Target(id), err)
@@ -138,7 +148,9 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 		// call twice; the second call just returns net.ErrClosed). Mirror of
 		// the task-6 fix in handler.go.
 		defer remote.Close()
-		buf := make([]byte, MaxDatagram)
+		bufp := flowBufPool.Get().(*[]byte)
+		defer flowBufPool.Put(bufp)
+		buf := (*bufp)[:]
 		for {
 			n, err := conn.Read(buf)
 			if err != nil {
@@ -155,7 +167,9 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 			}
 		}
 	}()
-	buf := make([]byte, MaxDatagram)
+	bufp := flowBufPool.Get().(*[]byte)
+	defer flowBufPool.Put(bufp)
+	buf := (*bufp)[:]
 	for {
 		var data []byte
 		if isPacketConn(remote) {
