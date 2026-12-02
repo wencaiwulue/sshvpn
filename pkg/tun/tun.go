@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync/atomic"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -77,10 +78,37 @@ func (l *tunListener) Close() error {
 }
 
 type tunConn struct {
-	ifce  tun.Device
-	mtu   int
-	addr  net.Addr
-	addr6 net.Addr
+	ifce tun.Device
+	// mtu is retained for directly constructed legacy/test connections. Live
+	// connections use mtuState, shared with tunEndpoint so SetMTU cannot desync
+	// the packet-size check from gVisor's link MTU.
+	mtu      int
+	mtuState *atomic.Uint32
+	addr     net.Addr
+	addr6    net.Addr
+}
+
+const defaultTunMTU = 1500
+
+func normalizeMTU(mtu int) int {
+	if mtu <= 0 {
+		return defaultTunMTU
+	}
+	return mtu
+}
+
+func newTunConn(ifce tun.Device, mtu int, addr, addr6 net.Addr) *tunConn {
+	mtu = normalizeMTU(mtu)
+	state := new(atomic.Uint32)
+	state.Store(uint32(mtu))
+	return &tunConn{ifce: ifce, mtu: mtu, mtuState: state, addr: addr, addr6: addr6}
+}
+
+func (c *tunConn) currentMTU() int {
+	if c.mtuState != nil {
+		return int(c.mtuState.Load())
+	}
+	return normalizeMTU(c.mtu)
 }
 
 // packetWriteError marks a bad individual IP packet. The endpoint write pump
@@ -93,15 +121,21 @@ func (e *packetWriteError) Error() string { return e.message }
 
 func (c *tunConn) Read(b []byte) (n int, err error) {
 	offset := device.MessageTransportHeaderSize
-	bytes := make([]byte, config.LPoolSize)
+	// MaxSegmentSize is WireGuard's UDP/GSO transport size, not an IP packet
+	// limit. Size the scratch buffer from the caller's buffer so jumbo packets
+	// are returned intact instead of being silently discarded.
+	bytes := make([]byte, max(config.LPoolSize, len(b)+offset))
 
 	var size int
 	size, err = c.ifce.Read(bytes[:], offset)
 	if err != nil {
 		return 0, err
 	}
-	if size == 0 || size > device.MaxSegmentSize-device.MessageTransportHeaderSize {
+	if size == 0 {
 		return 0, nil
+	}
+	if size < 0 || size > len(bytes)-offset {
+		return 0, fmt.Errorf("invalid tun packet size %d", size)
 	}
 	return copy(b, bytes[offset:offset+size]), nil
 }
@@ -111,16 +145,11 @@ func (c *tunConn) Write(b []byte) (n int, err error) {
 		return 0, &packetWriteError{message: fmt.Sprintf("packet too short: %d < %d", len(b), device.MessageTransportHeaderSize)}
 	}
 	maxPayload := config.LPoolSize - device.MessageTransportOffsetContent
-	mtu := c.mtu
-	if mtu <= 0 && c.ifce != nil {
-		// Preserve support for directly constructed tunConns while production
-		// constructors retain the configured MTU and avoid a per-packet ioctl.
-		mtu, err = c.ifce.MTU()
-		if err != nil {
-			return 0, fmt.Errorf("get tun MTU: %w", err)
-		}
-	}
-	if mtu > 0 && mtu < maxPayload {
+	// MTU is normalized at construction and then read from shared atomic
+	// state. Never query the device per packet: besides costing an ioctl, that
+	// can disagree with the endpoint's configured MTU.
+	mtu := c.currentMTU()
+	if mtu < maxPayload {
 		maxPayload = mtu
 	}
 	if len(b) > maxPayload {

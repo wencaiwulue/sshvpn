@@ -144,5 +144,5 @@ func NewFileConn(fd int, mtu int) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tun from fd %d: %w", fd, err)
 	}
-	return &tunConn{ifce: dev, mtu: mtu, addr: &net.IPAddr{}, addr6: &net.IPAddr{}}, nil
+	return newTunConn(dev, mtu, &net.IPAddr{}, &net.IPAddr{}), nil
 }

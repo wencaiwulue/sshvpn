@@ -91,50 +91,108 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 	}
 }
 
-// pipe copies both directions, preserving TCP half-close semantics. A clean
-// EOF shuts down only the peer's write side and lets the reverse response
-// drain. Connections without CloseWrite (including yamux) stay open until both
-// copies finish, with a bounded grace period for a peer that never closes.
+// pipe copies both directions, preserving half-close semantics. A clean EOF
+// shuts down only the destination's write side and lets the reverse response
+// drain. The grace duration is an inactivity timeout, not a response lifetime:
+// every reverse read resets it, so a slow response making progress can run
+// indefinitely. Any non-EOF copy error tears down both sides immediately.
 func pipe(a, b net.Conn) {
 	pipeWithGrace(a, b, halfCloseGraceTimeout)
 }
 
+type copyResult struct {
+	direction int
+	err       error
+}
+
+type progressReader struct {
+	io.Reader
+	progress chan<- struct{}
+}
+
+func (r progressReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		select {
+		case r.progress <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
 func pipeWithGrace(a, b net.Conn, grace time.Duration) {
-	errChan := make(chan error, 2)
-	copyConn := func(dst, src net.Conn) {
+	results := make(chan copyResult, 2)
+	progress := [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
+	copyConn := func(direction int, dst, src net.Conn) {
 		bufp := flowBufPool.Get().(*[]byte)
 		defer flowBufPool.Put(bufp)
 		// Hide WriterTo and ReaderFrom so TCP fast paths cannot bypass bufp and
 		// allocate their own buffers while the pooled one remains checked out.
-		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, (*bufp)[:])
+		reader := progressReader{Reader: struct{ io.Reader }{src}, progress: progress[direction]}
+		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, reader, (*bufp)[:])
 		if err == nil {
 			closeWrite(dst)
 		}
-		errChan <- err
+		results <- copyResult{direction: direction, err: err}
 	}
-	go copyConn(b, a)
-	go copyConn(a, b)
+	go copyConn(0, b, a)
+	go copyConn(1, a, b)
 
-	firstErr := <-errChan
-	timer := time.NewTimer(grace)
-	defer timer.Stop()
-	select {
-	case <-errChan:
-		// Both directions completed; full teardown cannot discard a response.
-	case <-timer.C:
-		log.Warnf("[TCP] reverse copy exceeded %s after first copy finished (first error: %v); closing both connections", grace, firstErr)
-		// yamux's first local Close leaves reads blocked. An immediate deadline
-		// is required to release that goroutine promptly instead of retaining it
-		// for yamux's five-minute StreamCloseTimeout. Deadlines also unblock a
-		// stalled writer; Close remains the fallback for other net.Conn types.
-		now := time.Now()
-		_ = a.SetDeadline(now)
-		_ = b.SetDeadline(now)
-		_ = a.Close()
-		_ = b.Close()
-		<-errChan
+	first := <-results
+	if first.err != nil {
+		closeBoth(a, b)
+		<-results // Reap the other copier after Close unblocks it.
 		return
 	}
+
+	// Only the still-running reverse direction needs an inactivity guard. A
+	// clean EOF has already propagated through CloseWrite/yamux Close where
+	// supported; there is deliberately no fixed cap on the total response time.
+	reverse := 1 - first.direction
+	reverseSrc := a
+	if reverse == 1 {
+		reverseSrc = b
+	}
+	resetDeadline := func() {
+		_ = reverseSrc.SetReadDeadline(time.Now().Add(grace))
+	}
+	resetDeadline()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	for {
+		select {
+		case second := <-results:
+			if second.err != nil {
+				closeBoth(a, b)
+				return
+			}
+			_ = a.Close()
+			_ = b.Close()
+			return
+		case <-progress[reverse]:
+			resetDeadline()
+			if !timer.Stop() {
+				<-timer.C
+			}
+			timer.Reset(grace)
+		case <-timer.C:
+			log.Warnf("[TCP] reverse copy inactive for %s after clean EOF; closing both connections", grace)
+			closeBoth(a, b)
+			<-results
+			return
+		}
+	}
+}
+
+// closeBoth is best-effort teardown. In particular, a yamux writer stalled in
+// waitForSendErr ignores stream deadlines; ConnectionWriteTimeout governs that
+// wait, while the session keepalive handles a truly dead transport. Deadlines
+// still promptly release ordinary blocked reads (including yamux reads).
+func closeBoth(a, b net.Conn) {
+	now := time.Now()
+	_ = a.SetDeadline(now)
+	_ = b.SetDeadline(now)
 	_ = a.Close()
 	_ = b.Close()
 }
@@ -146,13 +204,13 @@ func closeWrite(c net.Conn) {
 		_ = c.CloseWrite()
 		return
 	}
-	if _, ok := c.(*yamux.Stream); ok {
-		// yamux has no CloseWrite. Stream.Close is only a local half-close and
-		// starts StreamCloseTimeout (five minutes by default), after which the
-		// stream is reset and a delayed response is lost. Keep it open until
-		// both copies finish; the peer's own Close supplies the reverse EOF.
+	if stream, ok := c.(*yamux.Stream); ok {
+		// yamux v0.1.2 Stream.Close sends FIN but explicitly permits subsequent
+		// reads. It is therefore the stream's half-close primitive: the peer can
+		// observe request EOF while this side continues draining its response.
+		_ = stream.Close()
 		return
 	}
 	// Other net.Conn implementations have no portable half-close API. Leave
-	// them open until the reverse copy completes or pipe's grace timer fires.
+	// them open until the reverse copy completes or becomes inactive.
 }

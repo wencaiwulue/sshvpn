@@ -1,6 +1,8 @@
 package tun
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"testing"
 
@@ -81,7 +83,7 @@ func TestTunConnWriteOversizedPayloadReturnsError(t *testing.T) {
 
 func TestTunConnWriteAcceptsPacketAtDeviceMTU(t *testing.T) {
 	d := &recordingTUNDevice{mtu: 9000}
-	c := &tunConn{ifce: d}
+	c := &tunConn{ifce: d, mtu: 9000}
 	// 9000 is a valid jumbo-MTU packet and is well above Android WireGuard's
 	// 2200-byte UDP transport buffer size, which is not a TUN packet limit.
 	payload := make([]byte, 9000)
@@ -100,7 +102,7 @@ func TestTunConnWriteAcceptsPacketAtDeviceMTU(t *testing.T) {
 
 func TestTunConnWriteRejectsPacketAboveDeviceMTU(t *testing.T) {
 	d := &recordingTUNDevice{mtu: 9000}
-	c := &tunConn{ifce: d}
+	c := &tunConn{ifce: d, mtu: 9000}
 
 	n, err := c.Write(make([]byte, 9001))
 	if err == nil {
@@ -131,6 +133,54 @@ func TestTunConnWriteNormalizesNativeHeaderCount(t *testing.T) {
 	}
 	if string(d.packet) != string(payload) {
 		t.Fatal("device received a different packet payload")
+	}
+}
+
+type inboundTUNDevice struct {
+	recordingTUNDevice
+	packet []byte
+}
+
+func (d *inboundTUNDevice) Read(buf []byte, offset int) (int, error) {
+	return copy(buf[offset:], d.packet), nil
+}
+
+func TestTunConnReadAcceptsPacketAboveWireGuardSegmentSize(t *testing.T) {
+	// One byte above the old WireGuard-derived limit reproduces the drop on
+	// every platform: 2,185 bytes on Android and 65,520 on desktop. Both fit
+	// the read buffer and have nothing to do with WireGuard GSO segmentation.
+	size := device.MaxSegmentSize - device.MessageTransportHeaderSize + 1
+	packet := bytes.Repeat([]byte{0x5a}, size)
+	d := &inboundTUNDevice{packet: packet}
+	c := &tunConn{ifce: d, mtu: size}
+	buf := make([]byte, size)
+
+	n, err := c.Read(buf)
+	if err != nil {
+		t.Fatalf("read jumbo packet: %v", err)
+	}
+	if n != len(packet) {
+		t.Fatalf("read returned n=%d, want intact %d-byte packet", n, len(packet))
+	}
+	if !bytes.Equal(buf[:n], packet) {
+		t.Fatal("read returned a modified jumbo packet")
+	}
+}
+
+type mtuErrorTUNDevice struct{ recordingTUNDevice }
+
+func (d *mtuErrorTUNDevice) MTU() (int, error) { return 0, errors.New("MTU ioctl must not be called") }
+
+func TestTunConnWriteUsesNormalizedMTUWithoutDeviceQuery(t *testing.T) {
+	d := &mtuErrorTUNDevice{}
+	c := &tunConn{ifce: d}
+	payload := make([]byte, 1500)
+	n, err := c.Write(payload)
+	if err != nil {
+		t.Fatalf("write with normalized default MTU: %v", err)
+	}
+	if n != len(payload) {
+		t.Fatalf("write returned n=%d, want %d", n, len(payload))
 	}
 }
 
