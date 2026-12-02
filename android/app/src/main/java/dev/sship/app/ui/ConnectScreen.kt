@@ -111,7 +111,7 @@ fun ConnectScreen() {
         current?.let {
             Spacer(Modifier.height(12.dp))
             Text(
-                "Profile: ${it.name}",
+                "Profile: ${it.displayName}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )

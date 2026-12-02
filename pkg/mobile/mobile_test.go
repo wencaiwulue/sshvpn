@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
@@ -248,6 +249,57 @@ func TestDuplicatePrepareKeepsOriginalSessionUsable(t *testing.T) {
 		t.Fatal("original session was not usable after duplicate Prepare")
 	}
 	coreEngine.done <- context.Canceled
+}
+
+type overlappingPrepareCore struct {
+	firstStarted chan struct{}
+	releaseFirst chan struct{}
+	calls        atomic.Int32
+	closeCalls   atomic.Int32
+	done         chan error
+}
+
+func (f *overlappingPrepareCore) Prepare(context.Context, core.Config, core.SocketProtector) error {
+	if f.calls.Add(1) == 1 {
+		close(f.firstStarted)
+		<-f.releaseFirst
+		return nil
+	}
+	return errors.New("overlapping dial failed")
+}
+func (f *overlappingPrepareCore) DnsServers() []string { return []string{"1.1.1.1"} }
+func (f *overlappingPrepareCore) Start(net.Conn) error { return nil }
+func (f *overlappingPrepareCore) Done() <-chan error   { return f.done }
+func (f *overlappingPrepareCore) Stop()                {}
+func (f *overlappingPrepareCore) Close()               { f.closeCalls.Add(1) }
+
+func TestOverlappingPrepareFailureDoesNotCloseSuccessfulSession(t *testing.T) {
+	coreEngine := &overlappingPrepareCore{
+		firstStarted: make(chan struct{}),
+		releaseFirst: make(chan struct{}),
+		done:         make(chan error, 1),
+	}
+	e := NewEngine()
+	e.eng = coreEngine
+	t.Cleanup(e.Stop)
+	cfg := &MobileConfig{Addr: "test.invalid:22", User: "u", Password: "p"}
+
+	firstResult := make(chan error, 1)
+	go func() {
+		_, err := e.Prepare(cfg, nil)
+		firstResult <- err
+	}()
+	<-coreEngine.firstStarted
+	if _, err := e.Prepare(cfg, nil); err == nil {
+		t.Fatal("overlapping Prepare unexpectedly succeeded")
+	}
+	close(coreEngine.releaseFirst)
+	if err := <-firstResult; err != nil {
+		t.Fatalf("first Prepare: %v", err)
+	}
+	if got := coreEngine.closeCalls.Load(); got != 0 {
+		t.Fatalf("failed overlapping Prepare closed the successful session %d time(s)", got)
+	}
 }
 
 // TestStopBeforeStart covers the Stop/Close composition: Stop on an engine

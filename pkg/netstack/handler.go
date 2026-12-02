@@ -72,10 +72,11 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 			if err != nil {
 				return
 			}
-			if len(data) > 0 {
-				if _, err := remote.Write(data); err != nil {
-					return
-				}
+			// Forward every decoded datagram, including valid zero-length UDP
+			// keepalives. Besides preserving datagram semantics, Write rearms the
+			// idle wrapper's remote-side deadline for this flow.
+			if _, err := remote.Write(data); err != nil {
+				return
 			}
 		}
 	}()

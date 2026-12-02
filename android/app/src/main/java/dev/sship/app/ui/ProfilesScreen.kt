@@ -50,6 +50,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.sship.app.Profile
+import dev.sship.app.ProfileField
 import dev.sship.app.ProfilesStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -175,7 +176,7 @@ fun ProfilesScreen() {
             LazyColumn(Modifier.weight(1f)) {
                 items(profiles, key = { it.id }) { profile ->
                     ListItem(
-                        headlineContent = { Text(profile.name) },
+                        headlineContent = { Text(profile.displayName) },
                         supportingContent = { Text("${profile.user}@${profile.addr}") },
                         leadingContent = {
                             RadioButton(
@@ -295,6 +296,22 @@ fun ProfileEditor(
     var port by rememberSaveable(initial.id) { mutableStateOf(initial.port.toString()) }
     val parsedPort = port.toIntOrNull()
     val portValid = parsedPort != null && parsedPort in 1..65535
+    val editorProfile = initial.copy(
+        name = name,
+        addr = addr,
+        user = user,
+        password = password,
+        keyfilePath = keyfilePath,
+        hostKeyPin = hostKeyPin,
+        mode = mode,
+        pac = pac,
+        // An invalid port has its own field error below. Retaining the initial
+        // numeric value here lets the shared contract validate all other fields.
+        port = parsedPort ?: initial.port,
+    )
+    val validationErrors = editorProfile.validationErrors()
+    val addrError = validationErrors.firstOrNull { it.field == ProfileField.ADDRESS }
+    val userError = validationErrors.firstOrNull { it.field == ProfileField.USER }
     var importedKeyPaths by rememberSaveable(initial.id, saver = ImportedKeyPathsStateSaver) {
         mutableStateOf(emptySet())
     }
@@ -386,8 +403,19 @@ fun ProfileEditor(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name") })
-                OutlinedTextField(addr, { addr = it }, label = { Text("SSH address (host:22)") })
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Name (optional)") },
+                    supportingText = { Text("Defaults to the SSH address") },
+                )
+                OutlinedTextField(
+                    value = addr,
+                    onValueChange = { addr = it },
+                    label = { Text("SSH address (host:22)") },
+                    isError = addrError != null,
+                    supportingText = { addrError?.let { Text(it.message) } },
+                )
                 OutlinedTextField(
                     value = port,
                     onValueChange = { port = it.filter(Char::isDigit) },
@@ -396,7 +424,13 @@ fun ProfileEditor(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     supportingText = { if (!portValid) Text("Port must be between 1 and 65535") },
                 )
-                OutlinedTextField(user, { user = it }, label = { Text("User") })
+                OutlinedTextField(
+                    value = user,
+                    onValueChange = { user = it },
+                    label = { Text("User") },
+                    isError = userError != null,
+                    supportingText = { userError?.let { Text(it.message) } },
+                )
                 OutlinedTextField(
                     password,
                     { password = it },
@@ -456,24 +490,13 @@ fun ProfileEditor(
         },
         confirmButton = {
             TextButton(
-                enabled = !saving && !importing && portValid,
+                enabled = !saving && !importing && portValid && validationErrors.isEmpty(),
                 onClick = {
-                    val updated = initial.copy(
-                        name = name,
-                        addr = addr,
-                        user = user,
-                        password = password,
-                        keyfilePath = keyfilePath,
-                        hostKeyPin = hostKeyPin,
-                        mode = mode,
-                        pac = pac,
-                        port = requireNotNull(parsedPort),
-                    )
-                    onSave(updated, hostKeyPinCleared) {
+                    onSave(editorProfile, hostKeyPinCleared) {
                         // Store update commits the profile, performs best-effort
                         // old-file cleanup, then invokes this ownership transfer.
-                        importedKeyPaths = importedKeyPaths - updated.keyfilePath
-                        importedPacPaths = importedPacPaths - updated.pac
+                        importedKeyPaths = importedKeyPaths - editorProfile.keyfilePath
+                        importedPacPaths = importedPacPaths - editorProfile.pac
                     }
                 },
             ) {

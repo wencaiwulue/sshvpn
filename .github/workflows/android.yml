@@ -71,6 +71,9 @@ jobs:
           VERSION_NAME_OVERRIDE: ${{ github.ref_name }}
           VERSION_CODE_OVERRIDE: ${{ github.run_number }}
 
+      - name: Unit tests
+        run: cd android && gradle testDebugUnitTest
+
       - name: Verify arm64-only AAR
         run: |
           unzip -l android/app/libs/sship.aar

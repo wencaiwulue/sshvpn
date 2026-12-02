@@ -284,8 +284,9 @@ func (e *Engine) Stop() {
 }
 
 // Close releases the engine's resources when Start was never (successfully)
-// called — the abandoned-Prepare path. After Start the Done() watcher owns
-// teardown and Close is a no-op.
+// called — the abandoned-Prepare path. The unstarted engine may then be
+// Prepared again. After Start the Done() watcher owns teardown, Close is a
+// no-op, and the started engine remains terminal.
 func (e *Engine) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -296,6 +297,7 @@ func (e *Engine) Close() {
 	if e.started {
 		return
 	}
+	e.prepared = false
 	if e.session != nil {
 		_ = e.session.Close()
 		e.session = nil
