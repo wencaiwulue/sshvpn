@@ -72,6 +72,18 @@ func (h *captureHook) Fire(entry *log.Entry) error {
 
 func (h *captureHook) Levels() []log.Level { return log.AllLevels }
 
+func (h *captureHook) matching(substr string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var matches []string
+	for _, message := range h.entries {
+		if strings.Contains(message, substr) {
+			matches = append(matches, message)
+		}
+	}
+	return matches
+}
+
 // waitUntil returns the first entry containing substr, or false on timeout.
 func (h *captureHook) waitUntil(substr string, timeout time.Duration) (string, bool) {
 	deadline := time.After(timeout)
@@ -288,6 +300,82 @@ func TestTunEndpointDropsOversizedPacketAndContinues(t *testing.T) {
 	case <-dead:
 		t.Fatal("endpoint died after a per-packet write error")
 	default:
+	}
+}
+
+func TestTunEndpointRateLimitsPacketDropWarnings(t *testing.T) {
+	hook := &captureHook{notify: make(chan struct{}, 16)}
+	levelHooks := make(map[log.Level][]log.Hook)
+	for _, level := range log.AllLevels {
+		levelHooks[level] = []log.Hook{hook}
+	}
+	oldHooks := log.StandardLogger().ReplaceHooks(levelHooks)
+	defer log.StandardLogger().ReplaceHooks(oldHooks)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	device := newPumpTUNDevice(1500)
+	conn := &tunConn{ifce: device, mtu: 1500}
+	defer conn.Close()
+	ep, dead := NewTunEndpoint(ctx, conn, 1500)
+	defer ep.Close()
+	now := time.Unix(100, 0)
+	endpoint := ep.(*tunEndpoint)
+	endpoint.dropLogNow = func() time.Time { return now }
+	ep.Attach(nil)
+
+	queuePacket := func(payload []byte) {
+		t.Helper()
+		var list stack.PacketBufferList
+		list.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{
+			Payload: buffer.MakeWithData(payload),
+		}))
+		if n, err := ep.WritePackets(list); n != 1 || err != nil {
+			t.Fatalf("queueing packet: n=%d err=%v", n, err)
+		}
+	}
+	oversized := bytes.Repeat([]byte{0x41}, 1501)
+	valid := bytes.Repeat([]byte{0x42}, 1200)
+	for i := 0; i < 5; i++ {
+		queuePacket(oversized)
+	}
+	queuePacket(valid)
+
+	deadline := time.After(3 * time.Second)
+	for len(device.writtenPackets()) == 0 {
+		select {
+		case <-dead:
+			t.Fatal("packet errors terminated the endpoint")
+		case <-deadline:
+			t.Fatal("valid packet after dropped packets was not written")
+		case <-device.notify:
+		}
+	}
+	warnings := hook.matching("packet too large")
+	if len(warnings) != 1 {
+		t.Fatalf("got %d warnings for a five-packet drop burst, want 1: %v", len(warnings), warnings)
+	}
+	if !strings.Contains(warnings[0], "dropped 1 packet") {
+		t.Fatalf("first warning does not report its aggregate count: %q", warnings[0])
+	}
+
+	// The next drop after the interval logs the four suppressed drops plus
+	// itself. It does not emit another warning for each queued packet.
+	now = now.Add(packetDropLogInterval)
+	queuePacket(oversized)
+	queuePacket(valid)
+	for len(device.writtenPackets()) < 2 {
+		select {
+		case <-dead:
+			t.Fatal("packet errors terminated the endpoint")
+		case <-time.After(3 * time.Second):
+			t.Fatal("valid packet after aggregated drop was not written")
+		case <-device.notify:
+		}
+	}
+	warnings = hook.matching("packet too large")
+	if len(warnings) != 2 || !strings.Contains(warnings[1], "dropped 5 packet") {
+		t.Fatalf("aggregated warnings = %v, want a second warning reporting 5 drops", warnings)
 	}
 }
 

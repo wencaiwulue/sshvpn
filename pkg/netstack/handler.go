@@ -95,16 +95,18 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 
 // pipe copies both directions, preserving half-close semantics. A clean EOF
 // shuts down only the destination's write side and lets the reverse response
-// drain. The grace duration is an inactivity timeout, not a response lifetime:
-// every reverse read resets it, so a slow response making progress can run
-// indefinitely. Any non-EOF copy error tears down both sides immediately.
+// drain. If the destination cannot propagate EOF, grace acts as an inactivity
+// timeout rather than a response lifetime: every reverse read resets it, so a
+// slow response making progress can run indefinitely. Any non-EOF copy error
+// tears down both sides immediately.
 func pipe(a, b net.Conn) {
 	pipeWithGrace(a, b, halfCloseGraceTimeout)
 }
 
 type copyResult struct {
-	direction int
-	err       error
+	direction     int
+	err           error
+	eofPropagated bool
 }
 
 type progressReader struct {
@@ -133,10 +135,11 @@ func pipeWithGrace(a, b net.Conn, grace time.Duration) {
 		// allocate their own buffers while the pooled one remains checked out.
 		reader := progressReader{Reader: struct{ io.Reader }{src}, progress: progress[direction]}
 		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, reader, (*bufp)[:])
+		eofPropagated := false
 		if err == nil {
-			closeWrite(dst)
+			eofPropagated = closeWrite(dst)
 		}
-		results <- copyResult{direction: direction, err: err}
+		results <- copyResult{direction: direction, err: err, eofPropagated: eofPropagated}
 	}
 	go copyConn(0, b, a)
 	go copyConn(1, a, b)
@@ -148,9 +151,23 @@ func pipeWithGrace(a, b net.Conn, grace time.Duration) {
 		return
 	}
 
-	// Only the still-running reverse direction needs an inactivity guard. A
-	// clean EOF has already propagated through CloseWrite/yamux Close where
-	// supported; there is deliberately no fixed cap on the total response time.
+	// A successful CloseWrite/yamux Close delivers EOF to the peer, so its
+	// response is not subject to the fallback inactivity window. Wait for the
+	// peer's own EOF (or an error) rather than imposing an idle-response cap.
+	if first.eofPropagated {
+		second := <-results
+		if second.err != nil {
+			closeBoth(a, b)
+			return
+		}
+		_ = a.Close()
+		_ = b.Close()
+		return
+	}
+
+	// EOF could not be propagated on the first direction. Guard only the
+	// still-running reverse direction; there is deliberately no fixed cap on
+	// total response time while reads continue to make progress.
 	reverse := 1 - first.direction
 	reverseSrc := a
 	if reverse == 1 {
@@ -200,19 +217,19 @@ func closeBoth(a, b net.Conn) {
 }
 
 // closeWrite propagates EOF without preventing the reverse direction from
-// reading. Both *net.TCPConn and *gonet.TCPConn implement CloseWrite.
-func closeWrite(c net.Conn) {
+// reading and reports whether propagation succeeded. Both *net.TCPConn and
+// *gonet.TCPConn implement CloseWrite.
+func closeWrite(c net.Conn) bool {
 	if c, ok := c.(interface{ CloseWrite() error }); ok {
-		_ = c.CloseWrite()
-		return
+		return c.CloseWrite() == nil
 	}
 	if stream, ok := c.(*yamux.Stream); ok {
 		// yamux v0.1.2 Stream.Close sends FIN but explicitly permits subsequent
 		// reads. It is therefore the stream's half-close primitive: the peer can
 		// observe request EOF while this side continues draining its response.
-		_ = stream.Close()
-		return
+		return stream.Close() == nil
 	}
 	// Other net.Conn implementations have no portable half-close API. Leave
 	// them open until the reverse copy completes or becomes inactive.
+	return false
 }
