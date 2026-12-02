@@ -214,6 +214,177 @@ func TestHandleTCPStreamDeliversResponseAfterHalfClose(t *testing.T) {
 	}
 }
 
+func TestPipeYamuxPreservesDelayedResponseAfterLocalEOF(t *testing.T) {
+	clientTransport, serverTransport := net.Pipe()
+	clientConfig := yamux.DefaultConfig()
+	// Compress yamux's five-minute close-wait so the early-Close reset is
+	// observable quickly. The delayed response must not depend on this timer.
+	clientConfig.StreamCloseTimeout = 50 * time.Millisecond
+	clientSession, err := yamux.Client(clientTransport, clientConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+	serverSession, err := yamux.Server(serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientStream, err := clientSession.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverStream, err := serverSession.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app, appPeer := tcpConnPair(t)
+	defer app.Close()
+	const request = "request followed by EOF"
+	const response = "slow response preserved intact"
+	peerDone := make(chan error, 1)
+	go func() {
+		got := make([]byte, len(request))
+		if _, err := io.ReadFull(serverStream, got); err != nil {
+			peerDone <- err
+			return
+		}
+		if string(got) != request {
+			peerDone <- fmt.Errorf("request = %q, want %q", got, request)
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+		if _, err := serverStream.Write([]byte(response)); err != nil {
+			peerDone <- fmt.Errorf("write delayed response: %w", err)
+			return
+		}
+		peerDone <- serverStream.Close()
+	}()
+	pipeDone := make(chan struct{})
+	go func() {
+		pipe(appPeer, clientStream)
+		close(pipeDone)
+	}()
+
+	if _, err := app.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got, err := io.ReadAll(app)
+	if err != nil {
+		t.Fatalf("read delayed response: %v", err)
+	}
+	if string(got) != response {
+		t.Fatalf("delayed response = %q, want %q", got, response)
+	}
+	if err := <-peerDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-pipeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pipe did not finish after both directions completed")
+	}
+}
+
+type readTrackingConn struct {
+	net.Conn
+	readReturned chan struct{}
+}
+
+func (c *readTrackingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		select {
+		case c.readReturned <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func TestPipeYamuxHungPeerReturnsAfterGraceTimeout(t *testing.T) {
+	clientTransport, serverTransport := net.Pipe()
+	clientSession, err := yamux.Client(clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+	serverSession, err := yamux.Server(serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientStream, err := clientSession.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := serverSession.AcceptStream(); err != nil {
+		t.Fatal(err)
+	}
+
+	local, localPeer := net.Pipe()
+	defer localPeer.Close()
+	tracked := &readTrackingConn{Conn: clientStream, readReturned: make(chan struct{}, 1)}
+	pipeDone := make(chan struct{})
+	go func() {
+		pipeWithGrace(local, tracked, 50*time.Millisecond)
+		close(pipeDone)
+	}()
+	// Finish only local -> yamux. The peer never sends or closes, so the
+	// reverse copier remains blocked in yamux Read until the grace teardown.
+	_ = localPeer.Close()
+
+	select {
+	case <-pipeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pipe remained stranded after its grace timeout")
+	}
+	select {
+	case <-tracked.readReturned:
+	case <-time.After(time.Second):
+		t.Fatal("reverse copy goroutine remained blocked in yamux Read")
+	}
+}
+
+func tcpConnPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan *net.TCPConn, 1)
+	acceptErr := make(chan error, 1)
+	go func() {
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			acceptErr <- err
+			return
+		}
+		accepted <- conn
+	}()
+	client, err := net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case server := <-accepted:
+		return client, server
+	case err := <-acceptErr:
+		_ = client.Close()
+		t.Fatal(err)
+	case <-time.After(3 * time.Second):
+		_ = client.Close()
+		t.Fatal("timed out accepting TCP test connection")
+	}
+	return nil, nil
+}
+
 func TestHandleTCPStreamUnreachableTargetClosesStream(t *testing.T) {
 	// grab a port that is (almost certainly) unbound
 	l, err := net.Listen("tcp", "127.0.0.1:0")

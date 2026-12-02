@@ -33,6 +33,7 @@ func NewFileConn(fd int, mtu int) (net.Conn, error) {
 	}
 	return &tunConn{
 		ifce:  dev,
+		mtu:   mtu,
 		addr:  &net.IPAddr{},
 		addr6: &net.IPAddr{},
 	}, nil

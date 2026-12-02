@@ -11,6 +11,7 @@ import (
 )
 
 const dialTimeout = 5 * time.Second
+const halfCloseGraceTimeout = 30 * time.Second
 
 // HandleStream reads the stream header and dispatches to the TCP/UDP handler.
 // Called by the server's yamux accept loop.
@@ -92,8 +93,13 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 
 // pipe copies both directions, preserving TCP half-close semantics. A clean
 // EOF shuts down only the peer's write side and lets the reverse response
-// drain. Copy errors still close both sides to unblock the other goroutine.
+// drain. Connections without CloseWrite (including yamux) stay open until both
+// copies finish, with a bounded grace period for a peer that never closes.
 func pipe(a, b net.Conn) {
+	pipeWithGrace(a, b, halfCloseGraceTimeout)
+}
+
+func pipeWithGrace(a, b net.Conn, grace time.Duration) {
 	errChan := make(chan error, 2)
 	copyConn := func(dst, src net.Conn) {
 		bufp := flowBufPool.Get().(*[]byte)
@@ -108,11 +114,27 @@ func pipe(a, b net.Conn) {
 	}
 	go copyConn(b, a)
 	go copyConn(a, b)
-	if err := <-errChan; err != nil {
+
+	firstErr := <-errChan
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-errChan:
+		// Both directions completed; full teardown cannot discard a response.
+	case <-timer.C:
+		log.Warnf("[TCP] reverse copy exceeded %s after first copy finished (first error: %v); closing both connections", grace, firstErr)
+		// yamux's first local Close leaves reads blocked. An immediate deadline
+		// is required to release that goroutine promptly instead of retaining it
+		// for yamux's five-minute StreamCloseTimeout. Deadlines also unblock a
+		// stalled writer; Close remains the fallback for other net.Conn types.
+		now := time.Now()
+		_ = a.SetDeadline(now)
+		_ = b.SetDeadline(now)
 		_ = a.Close()
 		_ = b.Close()
+		<-errChan
+		return
 	}
-	<-errChan
 	_ = a.Close()
 	_ = b.Close()
 }
@@ -124,12 +146,13 @@ func closeWrite(c net.Conn) {
 		_ = c.CloseWrite()
 		return
 	}
-	if stream, ok := c.(*yamux.Stream); ok {
-		// yamux has no CloseWrite method, but Stream.Close is itself a
-		// half-close: it sends FIN, rejects later writes, and continues to
-		// permit reads until the peer closes its write side.
-		_ = stream.Close()
+	if _, ok := c.(*yamux.Stream); ok {
+		// yamux has no CloseWrite. Stream.Close is only a local half-close and
+		// starts StreamCloseTimeout (five minutes by default), after which the
+		// stream is reset and a delayed response is lost. Keep it open until
+		// both copies finish; the peer's own Close supplies the reverse EOF.
+		return
 	}
 	// Other net.Conn implementations have no portable half-close API. Leave
-	// them open until the reverse copy completes; pipe then fully closes both.
+	// them open until the reverse copy completes or pipe's grace timer fires.
 }

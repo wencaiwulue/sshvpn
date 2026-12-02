@@ -102,6 +102,7 @@ func createTun(cfg Config) (conn net.Conn, itf *net.Interface, err error) {
 
 	conn = &tunConn{
 		ifce:  device,
+		mtu:   mtu,
 		addr:  &net.IPAddr{IP: ipv4},
 		addr6: &net.IPAddr{IP: ipv6},
 	}

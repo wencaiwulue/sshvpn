@@ -2,6 +2,7 @@ package tun
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 
@@ -112,6 +113,13 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				bb := read.ToView().AsSlice()
 				_, err := e.tun.Write(bb)
 				if err != nil {
+					var packetErr *packetWriteError
+					if errors.As(err, &packetErr) {
+						// A malformed or oversized IP packet is local to this
+						// datagram. Drop it and keep the VPN session alive.
+						log.Warnf("[TUN] dropping packet: %v", err)
+						continue
+					}
 					// The TUN conn can be closed under us (e.g. Android
 					// closing the VpnService fd). The data path must never
 					// take the process down (v1.1.0 spec: no log.Fatal in
