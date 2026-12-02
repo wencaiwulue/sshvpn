@@ -48,7 +48,7 @@ func HandleTCPStream(stream net.Conn, id stack.TransportEndpointID) {
 // HandleUDPStream dials the UDP target and pipes datagrams (framed on the
 // stream side, native datagrams on the UDP side).
 func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
-	remote, err := net.DialUDP("udp", nil, &net.UDPAddr{
+	udpConn, err := net.DialUDP("udp", nil, &net.UDPAddr{
 		IP:   id.LocalAddress.AsSlice(),
 		Port: int(id.LocalPort),
 	})
@@ -56,6 +56,8 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 		log.Debugf("[SRV-UDP] dial %s: %v", Target(id), err)
 		return
 	}
+	remote := newIdleConn(udpConn)
+	stream = newIdleConn(stream)
 	defer remote.Close()
 
 	// stream -> udp (framed)
