@@ -1,12 +1,16 @@
 package mobile
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
+
+	core "github.com/wencaiwulue/sship/pkg/engine"
 )
 
 func TestRingBuffer(t *testing.T) {
@@ -107,6 +111,73 @@ func TestPrepareNilConfig(t *testing.T) {
 	if _, err := e.Prepare(nil, nil); err == nil {
 		t.Fatal("expected error for nil config")
 	}
+}
+
+// fakeCoreEngine isolates the mobile wrapper's cleanup decision from the real
+// network. The engine e2e suite separately proves that a rejected duplicate
+// leaves a real yamux session usable; this test proves mobile preserves it.
+type fakeCoreEngine struct {
+	prepared     bool
+	started      bool
+	closed       bool
+	closeCalls   int
+	duplicateErr error
+	done         chan error
+}
+
+func (f *fakeCoreEngine) Prepare(context.Context, core.Config, core.SocketProtector) error {
+	if f.prepared {
+		return f.duplicateErr
+	}
+	f.prepared = true
+	return nil
+}
+func (f *fakeCoreEngine) DnsServers() []string { return []string{"1.1.1.1"} }
+func (f *fakeCoreEngine) Start(net.Conn) error {
+	if f.closed {
+		return errors.New("Prepare must succeed before Start")
+	}
+	f.started = true
+	return nil
+}
+func (f *fakeCoreEngine) Done() <-chan error { return f.done }
+func (f *fakeCoreEngine) Stop()              {}
+func (f *fakeCoreEngine) Close() {
+	f.closed = true
+	f.closeCalls++
+}
+
+func TestDuplicatePrepareKeepsOriginalSessionUsable(t *testing.T) {
+	originalNewFileConn := newFileConn
+	t.Cleanup(func() { newFileConn = originalNewFileConn })
+	left, right := net.Pipe()
+	t.Cleanup(func() { _ = right.Close() })
+	newFileConn = func(int, int) (net.Conn, error) { return left, nil }
+
+	coreEngine := &fakeCoreEngine{
+		duplicateErr: core.ErrAlreadyPrepared,
+		done:         make(chan error, 1),
+	}
+	e := NewEngine()
+	e.eng = coreEngine
+	t.Cleanup(e.Stop)
+	cfg := &MobileConfig{Addr: "test.invalid:22", User: "u", Password: "p"}
+	if dns, err := e.Prepare(cfg, nil); err != nil || dns != "1.1.1.1" {
+		t.Fatalf("first Prepare = %q, %v; want a usable prepared session", dns, err)
+	}
+	if _, err := e.Prepare(cfg, nil); !errors.Is(err, core.ErrAlreadyPrepared) {
+		t.Fatalf("duplicate Prepare error = %v, want ErrAlreadyPrepared", err)
+	}
+	if coreEngine.closeCalls != 0 {
+		t.Fatal("duplicate Prepare destroyed the original session")
+	}
+	if err := e.Start(7, 1500, nil); err != nil {
+		t.Fatalf("Start after duplicate Prepare: %v", err)
+	}
+	if !coreEngine.started {
+		t.Fatal("original session was not usable after duplicate Prepare")
+	}
+	coreEngine.done <- context.Canceled
 }
 
 // TestStopBeforeStart covers the Stop/Close composition: Stop on an engine

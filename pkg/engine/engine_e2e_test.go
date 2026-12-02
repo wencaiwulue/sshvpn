@@ -4,8 +4,8 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
@@ -70,8 +70,8 @@ func TestPrepareAfterSuccessfulPrepare(t *testing.T) {
 	defer e.Close()
 
 	err := e.Prepare(ctx, cfg, nil)
-	if err == nil || !strings.Contains(err.Error(), "already prepared") {
-		t.Fatalf("second Prepare error = %v, want already prepared", err)
+	if !errors.Is(err, ErrAlreadyPrepared) {
+		t.Fatalf("second Prepare error = %v, want ErrAlreadyPrepared", err)
 	}
 	select {
 	case <-e.session.CloseChan():

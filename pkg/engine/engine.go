@@ -8,6 +8,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -56,10 +57,11 @@ type Engine struct {
 	// loop watches it so a dead TUN link (e.g. Android revoking the
 	// VpnService fd) is reported through Done even while the tunnel
 	// session is alive.
-	linkDead <-chan struct{}
-	done     chan error
-	prepared bool
-	started  bool
+	linkDead        <-chan struct{}
+	done            chan error
+	prepared        bool
+	started         bool
+	closeGeneration uint64
 
 	// OnDNSAnswer is an optional callback invoked for every datagram
 	// returning from the tunnel's remote side. The CLI sets it before
@@ -67,6 +69,18 @@ type Engine struct {
 	// leaves it nil (full-tunnel routes come from VpnService.Builder).
 	OnDNSAnswer func(data []byte)
 }
+
+// ErrAlreadyPrepared reports a rejected Prepare on an engine that already
+// owns a prepared session. Callers must leave that existing session intact.
+var ErrAlreadyPrepared = errors.New("engine already prepared")
+
+// Package-level seams let white-box tests control network progress without
+// changing the public configuration API or requiring a test SSH server.
+var (
+	dialSSHRemote = ssh.DialSshRemote
+	remoteRun     = ssh.RemoteRun
+	openTunnel    = netstack.DialTunnel
+)
 
 // New returns an unconfigured engine.
 func New() *Engine { return &Engine{} }
@@ -79,9 +93,10 @@ func New() *Engine { return &Engine{} }
 func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) error {
 	e.mu.Lock()
 	prepared := e.prepared
+	closeGeneration := e.closeGeneration
 	e.mu.Unlock()
 	if prepared {
-		return fmt.Errorf("engine already prepared")
+		return ErrAlreadyPrepared
 	}
 	if cfg.Mode != "" && cfg.Mode != string(config.ProxyTypeGlobal) && cfg.Mode != string(config.ProxyTypePAC) {
 		return fmt.Errorf("invalid mode %q", cfg.Mode)
@@ -98,13 +113,13 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 	sshCfg.Dialer = NewProtectedDialer(p)
 
 	// 1. SSH connection
-	sshClient, err := ssh.DialSshRemote(ctx, &sshCfg, nil)
+	sshClient, err := dialSSHRemote(ctx, &sshCfg, nil)
 	if err != nil {
 		return classifySshError(err)
 	}
 
 	// 2. remote DNS config
-	stdout, errout, err := ssh.RemoteRun(sshClient, "cat /etc/resolv.conf", nil)
+	stdout, errout, err := remoteRun(sshClient, "cat /etc/resolv.conf", nil)
 	if err != nil {
 		_ = sshClient.Close()
 		return fmt.Errorf("read remote resolv.conf: %w: %s", err, errout)
@@ -123,7 +138,7 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 	}
 
 	// 4. tunnel (single yamux session over one direct-tcpip channel)
-	session, err := netstack.DialTunnel(sshClient, fmt.Sprintf("127.0.0.1:%d", cfg.Port))
+	session, err := openTunnel(sshClient, fmt.Sprintf("127.0.0.1:%d", cfg.Port))
 	if err != nil {
 		_ = sshClient.Close()
 		return err
@@ -137,7 +152,15 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 	if e.prepared {
 		_ = session.Close()
 		_ = sshClient.Close()
-		return fmt.Errorf("engine already prepared")
+		return ErrAlreadyPrepared
+	}
+	// Close increments the generation even when no fields were committed.
+	// If teardown won while this Prepare was doing network work, release the
+	// local resources instead of publishing a live session after Close.
+	if e.closeGeneration != closeGeneration {
+		_ = session.Close()
+		_ = sshClient.Close()
+		return errors.New("engine closed during prepare")
 	}
 	e.cfg = cfg
 	e.sshClient = sshClient
@@ -266,6 +289,10 @@ func (e *Engine) Stop() {
 func (e *Engine) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// Invalidate every in-flight Prepare before inspecting committed fields.
+	// A later retry captures the new generation, so Close used as cleanup
+	// after an ordinary failed Prepare does not poison that retry.
+	e.closeGeneration++
 	if e.started {
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,16 +42,131 @@ func TestPrepareFailuresClassify(t *testing.T) {
 	}
 }
 
-func TestPrepareRejectsSecondInvocation(t *testing.T) {
+func TestPrepareRetryAfterFailure(t *testing.T) {
 	e := New()
 	cfg := Config{SSH: ssh.SshConfig{Addr: "127.0.0.1:1", User: "u", Password: "p"}, Port: 56788}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	prepare := func() error {
+		// Each attempt needs its own live deadline: reusing the first context
+		// could make the retry pass merely because that context had expired.
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return e.Prepare(ctx, cfg, nil)
+	}
 
-	// A failed Prepare must clean up completely so a later retry is allowed.
-	_ = e.Prepare(ctx, cfg, nil)
-	if err := e.Prepare(ctx, cfg, nil); err == nil {
-		t.Fatal("expected error from unreachable Prepare retry")
+	firstErr := prepare()
+	if !errors.Is(firstErr, ssh.ErrSSHConnect) {
+		t.Fatalf("first Prepare error = %v, want an SSH unreachable/dial error", firstErr)
+	}
+	// Match the mobile wrapper's genuine-failure cleanup. This must not
+	// poison a later retry on the same engine.
+	e.Close()
+	secondErr := prepare()
+	if secondErr == nil {
+		t.Fatal("retry unexpectedly succeeded against an unreachable SSH address")
+	}
+	if errors.Is(secondErr, ErrAlreadyPrepared) {
+		t.Fatalf("retry returned the duplicate-Prepare error: %v", secondErr)
+	}
+	if !errors.Is(secondErr, ssh.ErrSSHConnect) {
+		t.Fatalf("retry error = %v, want a fresh SSH unreachable/dial error", secondErr)
+	}
+}
+
+// closeTrackingSSHConn proves when an acquired SSH client is actually closed.
+type closeTrackingSSHConn struct {
+	fakeSSHConn
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func newCloseTrackingSSHClient() (*gossh.Client, *closeTrackingSSHConn) {
+	conn := &closeTrackingSSHConn{closed: make(chan struct{})}
+	return &gossh.Client{Conn: conn}, conn
+}
+
+func (c *closeTrackingSSHConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return nil
+}
+
+func TestPrepareFailureAfterDialClosesSSHClient(t *testing.T) {
+	originalDial, originalRemoteRun := dialSSHRemote, remoteRun
+	t.Cleanup(func() {
+		dialSSHRemote, remoteRun = originalDial, originalRemoteRun
+	})
+	client, conn := newCloseTrackingSSHClient()
+	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
+		return client, nil
+	}
+	remoteRun = func(*gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+		return nil, nil, errors.New("remote command failed")
+	}
+
+	err := New().Prepare(context.Background(), Config{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "read remote resolv.conf") {
+		t.Fatalf("Prepare error = %v, want post-dial remote-command failure", err)
+	}
+	select {
+	case <-conn.closed:
+	default:
+		t.Fatal("Prepare acquired an SSH client but did not close it after the later failure")
+	}
+}
+
+func TestPrepareDoesNotCommitAfterConcurrentClose(t *testing.T) {
+	originalDial, originalRemoteRun, originalOpenTunnel := dialSSHRemote, remoteRun, openTunnel
+	t.Cleanup(func() {
+		dialSSHRemote, remoteRun, openTunnel = originalDial, originalRemoteRun, originalOpenTunnel
+	})
+	client, conn := newCloseTrackingSSHClient()
+	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
+		return client, nil
+	}
+	remoteRun = func(*gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+		return []byte("nameserver 1.1.1.1\n"), nil, nil
+	}
+
+	tunnelConn, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	tunnelReady := make(chan struct{})
+	releaseTunnel := make(chan struct{})
+	var session *yamux.Session
+	openTunnel = func(*gossh.Client, string) (*yamux.Session, error) {
+		close(tunnelReady)
+		<-releaseTunnel
+		var err error
+		session, err = yamux.Client(tunnelConn, nil)
+		return session, err
+	}
+
+	e := New()
+	t.Cleanup(e.Close)
+	prepareDone := make(chan error, 1)
+	go func() { prepareDone <- e.Prepare(context.Background(), Config{}, nil) }()
+	<-tunnelReady
+	// Close completes while the acquired client and tunnel exist only in
+	// Prepare's local variables. Prepare must not publish them afterwards.
+	e.Close()
+	close(releaseTunnel)
+	err := <-prepareDone
+	if err == nil {
+		t.Fatal("Prepare succeeded after Close had already returned")
+	}
+	if !strings.Contains(err.Error(), "closed during prepare") {
+		t.Fatalf("Prepare error = %v, want close-during-prepare rejection", err)
+	}
+	select {
+	case <-conn.closed:
+	default:
+		t.Fatal("Prepare did not close its local SSH client after concurrent Close")
+	}
+	select {
+	case <-session.CloseChan():
+	default:
+		t.Fatal("Prepare did not close its local tunnel after concurrent Close")
+	}
+	if e.prepared || e.session != nil || e.sshClient != nil {
+		t.Fatal("Prepare committed resources after Close returned")
 	}
 }
 
