@@ -132,6 +132,12 @@ also changed with v1.1.0 (yamux + protocol byte + explicit UDP framing), so
 **the client and the server must be the same version**; an old client works
 with an old server, but not with a new one.
 
+### CLI failure behavior
+
+Invalid modes such as `--mode bogus` are rejected with an error; the client
+does not silently fall back to global mode. If the tunnel dies, the CLI logs
+`tunnel closed` before exiting with a non-zero status.
+
 ## Functions
 
 ### Connect to remote ssh server network

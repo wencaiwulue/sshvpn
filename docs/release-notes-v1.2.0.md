@@ -22,3 +22,17 @@
 - Added defensive engine lifecycle guards, MTU defaults/synchronization,
   socket-protection diagnostics, context propagation, and pooled forwarding
   buffers.
+
+## Follow-up fixes
+
+- Completed the NAT-style UDP idle reaper and SSH host-key verification
+  described above, with additional engine lifecycle guards and netstack TCP
+  half-close/drain fixes.
+- Made Linux route setup idempotent with `ip route replace`, and ensured
+  invalid log-level warnings remain visible instead of being suppressed by the
+  invalid configured level.
+- Mobile engine logs now use a bounded indexed ring, retaining recent entries
+  without unbounded growth or repeated buffer compaction.
+- Android CI now runs only for changes to Android code, shared Go packages,
+  build metadata, dependencies, or its workflow; documentation-only pushes and
+  pull requests skip the Android build.
