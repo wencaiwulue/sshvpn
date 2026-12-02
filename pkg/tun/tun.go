@@ -78,9 +78,18 @@ func (l *tunListener) Close() error {
 
 type tunConn struct {
 	ifce  tun.Device
+	mtu   int
 	addr  net.Addr
 	addr6 net.Addr
 }
+
+// packetWriteError marks a bad individual IP packet. The endpoint write pump
+// drops these without treating the TUN device itself as dead.
+type packetWriteError struct {
+	message string
+}
+
+func (e *packetWriteError) Error() string { return e.message }
 
 func (c *tunConn) Read(b []byte) (n int, err error) {
 	offset := device.MessageTransportHeaderSize
@@ -99,14 +108,25 @@ func (c *tunConn) Read(b []byte) (n int, err error) {
 
 func (c *tunConn) Write(b []byte) (n int, err error) {
 	if len(b) < device.MessageTransportHeaderSize {
-		return 0, fmt.Errorf("packet too short: %d < %d", len(b), device.MessageTransportHeaderSize)
+		return 0, &packetWriteError{message: fmt.Sprintf("packet too short: %d < %d", len(b), device.MessageTransportHeaderSize)}
 	}
 	maxPayload := config.LPoolSize - device.MessageTransportOffsetContent
-	if device.MaxSegmentSize < maxPayload {
-		maxPayload = device.MaxSegmentSize
+	mtu := c.mtu
+	if mtu <= 0 && c.ifce != nil {
+		// Preserve support for directly constructed tunConns while production
+		// constructors retain the configured MTU and avoid a per-packet ioctl.
+		mtu, err = c.ifce.MTU()
+		if err != nil {
+			return 0, fmt.Errorf("get tun MTU: %w", err)
+		}
+	}
+	if mtu > 0 && mtu < maxPayload {
+		maxPayload = mtu
 	}
 	if len(b) > maxPayload {
-		return 0, fmt.Errorf("packet too large: %d > %d", len(b), maxPayload)
+		// device.MaxSegmentSize is WireGuard's UDP transport buffer size (2200
+		// on Android), not the TUN MTU; never use it to reject IP packets.
+		return 0, &packetWriteError{message: fmt.Sprintf("packet too large: %d > %d", len(b), maxPayload)}
 	}
 	bytes := make([]byte, config.LPoolSize)
 

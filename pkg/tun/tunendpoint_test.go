@@ -1,6 +1,7 @@
 package tun
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -191,6 +192,99 @@ func TestTunEndpointDeadFiresOnPumpExit(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("dead channel did not close after the write pump died")
 	}
+}
+
+type pumpTUNDevice struct {
+	recordingTUNDevice
+	closed    chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
+	packets   [][]byte
+	notify    chan struct{}
+}
+
+func newPumpTUNDevice(mtu int) *pumpTUNDevice {
+	d := &pumpTUNDevice{closed: make(chan struct{}), notify: make(chan struct{}, 8)}
+	d.recordingTUNDevice.mtu = mtu
+	return d
+}
+
+func (d *pumpTUNDevice) Read([]byte, int) (int, error) {
+	<-d.closed
+	return 0, net.ErrClosed
+}
+
+func (d *pumpTUNDevice) Write(buf []byte, offset int) (int, error) {
+	d.mu.Lock()
+	d.packets = append(d.packets, append([]byte(nil), buf[offset:]...))
+	d.mu.Unlock()
+	select {
+	case d.notify <- struct{}{}:
+	default:
+	}
+	return len(buf) - offset, nil
+}
+
+func (d *pumpTUNDevice) Close() error {
+	d.closeOnce.Do(func() { close(d.closed) })
+	return nil
+}
+
+func (d *pumpTUNDevice) writtenPackets() [][]byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([][]byte(nil), d.packets...)
+}
+
+func TestTunEndpointDropsOversizedPacketAndContinues(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := newPumpTUNDevice(9000)
+	conn := &tunConn{ifce: d}
+	defer conn.Close()
+	ep, dead := NewTunEndpoint(ctx, conn, 9000)
+	defer ep.Close()
+	ep.Attach(nil)
+
+	oversized := bytes.Repeat([]byte{0x41}, 9001)
+	valid := bytes.Repeat([]byte{0x42}, 1500)
+	for _, packet := range [][]byte{oversized, valid} {
+		var list stack.PacketBufferList
+		list.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{
+			Payload: buffer.MakeWithData(packet),
+		}))
+		if n, err := ep.WritePackets(list); n != 1 || err != nil {
+			t.Fatalf("queueing packet: n=%d err=%v", n, err)
+		}
+	}
+
+	deadline := time.After(3 * time.Second)
+	for len(d.writtenPackets()) == 0 {
+		select {
+		case <-dead:
+			t.Fatal("oversized packet terminated the endpoint write pump")
+		case <-deadline:
+			t.Fatal("valid packet after oversized packet was not written")
+		case <-d.notify:
+		}
+	}
+	packets := d.writtenPackets()
+	if len(packets) != 1 || !bytes.Equal(packets[0], valid) {
+		t.Fatalf("device received packet lengths %v, want only the valid %d-byte packet", packetLengths(packets), len(valid))
+	}
+	select {
+	case <-dead:
+		t.Fatal("endpoint died after a per-packet write error")
+	default:
+	}
+}
+
+func packetLengths(packets [][]byte) []int {
+	lengths := make([]int, len(packets))
+	for i := range packets {
+		lengths[i] = len(packets[i])
+	}
+	return lengths
 }
 
 // TestTunEndpointMTUFromConstructor pins the M4 plumbing at the tun layer:
