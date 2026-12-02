@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/google/gopacket/layers"
 	log "github.com/sirupsen/logrus"
@@ -23,6 +24,8 @@ import (
 )
 
 var _ stack.LinkEndpoint = (*tunEndpoint)(nil)
+
+const packetDropLogInterval = 10 * time.Second
 
 // tunEndpoint /Users/naison/go/pkg/mod/gvisor.dev/gvisor@v0.0.0-20220422052705-39790bd3a15a/pkg/tcpip/link/tun/device.go:122
 type tunEndpoint struct {
@@ -42,6 +45,13 @@ type tunEndpoint struct {
 	// dead link — the stack itself keeps running.
 	dead     chan struct{}
 	deadOnce sync.Once
+
+	// Packet-drop diagnostics are owned by the queue->tun pump goroutine.
+	// Suppressed drops are aggregated into the next warning after the interval.
+	dropLogInterval time.Duration
+	dropLogLast     time.Time
+	dropLogPending  int
+	dropLogNow      func() time.Time
 }
 
 // markDead closes the endpoint's dead channel exactly once. It is deferred
@@ -57,6 +67,20 @@ func isPacketWriteError(err error) bool {
 		errors.Is(err, io.ErrShortWrite) ||
 		errors.Is(err, syscall.EINVAL) ||
 		errors.Is(err, syscall.EMSGSIZE)
+}
+
+// logPacketDrop emits at most one warning per interval. The count includes the
+// current drop and every drop suppressed since the previous warning.
+func (e *tunEndpoint) logPacketDrop(err error) {
+	now := e.dropLogNow()
+	e.dropLogPending++
+	if !e.dropLogLast.IsZero() && now.Sub(e.dropLogLast) < e.dropLogInterval {
+		return
+	}
+	count := e.dropLogPending
+	e.dropLogPending = 0
+	e.dropLogLast = now
+	log.Warnf("[TUN] dropped %d packet(s); last write error: %v", count, err)
 }
 
 // WritePackets writes packets. Must not be called with an empty list of
@@ -126,7 +150,7 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 						// Malformed/oversized packets, short writes, and the OS's
 						// per-packet EINVAL/EMSGSIZE errors drop only this datagram.
 						// Device-closed and other connection errors remain fatal.
-						log.Warnf("[TUN] dropping packet: %v", err)
+						e.logPacketDrop(err)
 						continue
 					}
 					// The TUN conn can be closed under us (e.g. Android
@@ -296,11 +320,13 @@ func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) (stack.LinkEn
 	}
 	mtuState.Store(mtu)
 	e := &tunEndpoint{
-		ctx:      ctx,
-		tun:      tun,
-		mtu:      mtuState,
-		endpoint: channel.New(1024, mtu, addr),
-		dead:     make(chan struct{}),
+		ctx:             ctx,
+		tun:             tun,
+		mtu:             mtuState,
+		endpoint:        channel.New(1024, mtu, addr),
+		dead:            make(chan struct{}),
+		dropLogInterval: packetDropLogInterval,
+		dropLogNow:      time.Now,
 	}
 	return e, e.dead
 }

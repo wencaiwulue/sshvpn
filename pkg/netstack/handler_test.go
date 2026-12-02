@@ -309,36 +309,20 @@ func (c *readTrackingConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func TestPipeYamuxHungPeerReturnsAfterGraceTimeout(t *testing.T) {
-	clientTransport, serverTransport := net.Pipe()
-	clientSession, err := yamux.Client(clientTransport, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clientSession.Close()
-	serverSession, err := yamux.Server(serverTransport, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer serverSession.Close()
-	clientStream, err := clientSession.OpenStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := serverSession.AcceptStream(); err != nil {
-		t.Fatal(err)
-	}
-
+func TestPipeWithoutCloseWriteHungPeerReturnsAfterGraceTimeout(t *testing.T) {
 	local, localPeer := net.Pipe()
 	defer localPeer.Close()
-	tracked := &readTrackingConn{Conn: clientStream, readReturned: make(chan struct{}, 1)}
+	reverse, reversePeer := net.Pipe()
+	defer reversePeer.Close()
+	tracked := &readTrackingConn{Conn: reverse, readReturned: make(chan struct{}, 1)}
 	pipeDone := make(chan struct{})
 	go func() {
 		pipeWithGrace(local, tracked, 50*time.Millisecond)
 		close(pipeDone)
 	}()
-	// Finish only local -> yamux. The peer never sends or closes, so the
-	// reverse copier remains blocked in yamux Read until the grace teardown.
+	// net.Pipe cannot propagate a write-side EOF. Finish only local -> reverse;
+	// the peer never sends or closes, so the reverse copier remains blocked
+	// until the fallback grace teardown.
 	_ = localPeer.Close()
 
 	select {
@@ -349,7 +333,7 @@ func TestPipeYamuxHungPeerReturnsAfterGraceTimeout(t *testing.T) {
 	select {
 	case <-tracked.readReturned:
 	case <-time.After(time.Second):
-		t.Fatal("reverse copy goroutine remained blocked in yamux Read")
+		t.Fatal("reverse copy goroutine remained blocked in Read")
 	}
 }
 
@@ -443,6 +427,60 @@ func TestPipeTwoYamuxHopsDeliverEOFAndDelayedResponse(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatalf("%s pipe did not finish after both directions completed", name)
 		}
+	}
+}
+
+func TestPipeDirectTCPDelayedFirstResponseExceedsGrace(t *testing.T) {
+	app, appPeer := tcpConnPair(t)
+	defer app.Close()
+	target, targetPeer := tcpConnPair(t)
+	defer target.Close()
+
+	const grace = 50 * time.Millisecond
+	pipeDone := make(chan struct{})
+	go func() {
+		pipeWithGrace(appPeer, targetPeer, grace)
+		close(pipeDone)
+	}()
+
+	const response = "delayed first response"
+	targetDone := make(chan error, 1)
+	go func() {
+		if _, err := io.ReadAll(target); err != nil {
+			targetDone <- err
+			return
+		}
+		// CloseWrite propagated the request EOF successfully. A response that
+		// starts after the fallback grace window must still be preserved.
+		time.Sleep(4 * grace)
+		if _, err := target.Write([]byte(response)); err != nil {
+			targetDone <- err
+			return
+		}
+		targetDone <- target.CloseWrite()
+	}()
+
+	if _, err := app.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got, err := io.ReadAll(app)
+	if err != nil {
+		t.Fatalf("read delayed first response: %v", err)
+	}
+	if string(got) != response {
+		t.Fatalf("delayed first response = %q, want %q", got, response)
+	}
+	if err := <-targetDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-pipeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pipe did not finish after delayed response completed")
 	}
 }
 
