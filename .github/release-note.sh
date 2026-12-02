@@ -27,30 +27,30 @@ if [ -n "${CURATED}" ]; then
   printf '%s\n\n' "${CURATED}"
 fi
 
+DL_BASE="https://github.com/wencaiwulue/sship/releases/download/${RELEASE}"
+
 cat <<EOF
 ## Download
 
-| Platform | Asset |
+| Platform | Download |
 |---|---|
-| macOS (Apple silicon) | \`sship_${RELEASE}_darwin_arm64.zip\` |
-| macOS (Intel) | \`sship_${RELEASE}_darwin_amd64.zip\` |
-| Linux (amd64 / arm64 / 386) | \`sship_${RELEASE}_linux_{amd64,arm64,386}.zip\` |
-| Windows (amd64 / arm64 / 386) | \`sship_${RELEASE}_windows_{amd64,arm64,386}.zip\` |
-| Android (arm64) | \`sship_${RELEASE}_android_arm64.zip\` |
-
-Example (Linux amd64):
-
-\`\`\`
-curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_linux_amd64.zip && unzip -d sship sship.zip
-\`\`\`
+| macOS (Apple silicon) | [sship_${RELEASE}_darwin_arm64.zip](${DL_BASE}/sship_${RELEASE}_darwin_arm64.zip) |
+| macOS (Intel) | [sship_${RELEASE}_darwin_amd64.zip](${DL_BASE}/sship_${RELEASE}_darwin_amd64.zip) |
+| Linux amd64 | [sship_${RELEASE}_linux_amd64.zip](${DL_BASE}/sship_${RELEASE}_linux_amd64.zip) |
+| Linux arm64 | [sship_${RELEASE}_linux_arm64.zip](${DL_BASE}/sship_${RELEASE}_linux_arm64.zip) |
+| Linux 386 | [sship_${RELEASE}_linux_386.zip](${DL_BASE}/sship_${RELEASE}_linux_386.zip) |
+| Windows amd64 | [sship_${RELEASE}_windows_amd64.zip](${DL_BASE}/sship_${RELEASE}_windows_amd64.zip) |
+| Windows arm64 | [sship_${RELEASE}_windows_arm64.zip](${DL_BASE}/sship_${RELEASE}_windows_arm64.zip) |
+| Windows 386 | [sship_${RELEASE}_windows_386.zip](${DL_BASE}/sship_${RELEASE}_windows_386.zip) |
+| Android (arm64) | [sship_${RELEASE}_android_arm64.zip](${DL_BASE}/sship_${RELEASE}_android_arm64.zip) |
 
 Each archive contains the binary, LICENSE, both READMEs and a SHA256
 \`checksums.txt\` — verify with \`shasum -a 256 -c checksums.txt\`.
 
 ## Upgrading
 
-Download the new archive and replace the binary. The client and the server
-must be the same version — upgrade both ends together.
+Download the new archive above and replace the binary. The client and the
+server must be the same version — upgrade both ends together.
 
 ## Changelog
 
