@@ -30,6 +30,15 @@ func TestRingBuffer(t *testing.T) {
 	}
 }
 
+func TestRingBufferMemoryBounded(t *testing.T) {
+	for i := 0; i < 10_000; i++ {
+		addLogToRing("bounded-memory probe")
+	}
+	if got := ringCapacity(); got != ringSize {
+		t.Fatalf("ring backing storage capacity = %d, want fixed capacity %d after 10,000 writes", got, ringSize)
+	}
+}
+
 func itoa(n int) string {
 	return fmt.Sprintf("%d", n)
 }
