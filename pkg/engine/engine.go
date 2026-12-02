@@ -58,6 +58,7 @@ type Engine struct {
 	// session is alive.
 	linkDead <-chan struct{}
 	done     chan error
+	prepared bool
 	started  bool
 
 	// OnDNSAnswer is an optional callback invoked for every datagram
@@ -76,6 +77,12 @@ func New() *Engine { return &Engine{} }
 // Prepare. A nil SocketProtector means no VPN exists (CLI case) and socket
 // protection is skipped.
 func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) error {
+	e.mu.Lock()
+	prepared := e.prepared
+	e.mu.Unlock()
+	if prepared {
+		return fmt.Errorf("engine already prepared")
+	}
 	if cfg.Mode != "" && cfg.Mode != string(config.ProxyTypeGlobal) && cfg.Mode != string(config.ProxyTypePAC) {
 		return fmt.Errorf("invalid mode %q", cfg.Mode)
 	}
@@ -124,11 +131,20 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// A concurrent Prepare may have completed while this one was dialing.
+	// Reject this result and release its resources instead of overwriting the
+	// live session and leaking the old one.
+	if e.prepared {
+		_ = session.Close()
+		_ = sshClient.Close()
+		return fmt.Errorf("engine already prepared")
+	}
 	e.cfg = cfg
 	e.sshClient = sshClient
 	e.dnsServers = resolvConf.Servers
 	e.router = router
 	e.session = session
+	e.prepared = true
 	// direct (PAC DIRECT) dials must bypass the VPN
 	e.directDial = protectedDirectDialer(p)
 	return nil
@@ -142,6 +158,9 @@ func (e *Engine) DnsServers() []string { return e.dnsServers }
 // the caller (the CLI closes it via the listener; Android closes the
 // VpnService fd).
 func (e *Engine) Start(tunConn net.Conn) error {
+	if tunConn == nil {
+		return fmt.Errorf("nil tun conn")
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.session == nil {
@@ -153,6 +172,9 @@ func (e *Engine) Start(tunConn net.Conn) error {
 	// The run context must exist before the stack: the TUN link endpoint's
 	// pump goroutines watch it to exit on Stop.
 	runCtx, runCancel := context.WithCancel(context.Background())
+	if e.cfg.MTU <= 0 {
+		e.cfg.MTU = 1500
+	}
 	// 7. gVisor stack (create first, then attach handlers — the forwarder
 	// constructors need the stack, so handler wiring happens after creation)
 	s, linkDead, err := newStack(runCtx, tunConn, uint32(e.cfg.MTU))

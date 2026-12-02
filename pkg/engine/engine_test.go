@@ -41,6 +41,19 @@ func TestPrepareFailuresClassify(t *testing.T) {
 	}
 }
 
+func TestPrepareRejectsSecondInvocation(t *testing.T) {
+	e := New()
+	cfg := Config{SSH: ssh.SshConfig{Addr: "127.0.0.1:1", User: "u", Password: "p"}, Port: 56788}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// A failed Prepare must clean up completely so a later retry is allowed.
+	_ = e.Prepare(ctx, cfg, nil)
+	if err := e.Prepare(ctx, cfg, nil); err == nil {
+		t.Fatal("expected error from unreachable Prepare retry")
+	}
+}
+
 func TestStartRejectsBeforePrepare(t *testing.T) {
 	e := New()
 	a, b := net.Pipe()
@@ -48,6 +61,13 @@ func TestStartRejectsBeforePrepare(t *testing.T) {
 	defer b.Close()
 	if err := e.Start(a); err == nil {
 		t.Fatal("Start before Prepare must fail")
+	}
+}
+
+func TestStartRejectsNilConn(t *testing.T) {
+	e := New()
+	if err := e.Start(nil); err == nil || err.Error() != "nil tun conn" {
+		t.Fatalf("Start(nil) error = %v, want nil tun conn", err)
 	}
 }
 
@@ -263,6 +283,21 @@ func TestEngineMTUReachesLinkEndpoint(t *testing.T) {
 				t.Fatalf("gVisor link MTU = %d, want %d", info.MTU, tc.want)
 			}
 		})
+	}
+}
+
+func TestEngineMTUZeroDefaultsTo1500(t *testing.T) {
+	e := newTestEngine(t, newDeadConn(), 0)
+	t.Cleanup(func() {
+		e.Stop()
+		<-e.Done()
+	})
+	info, ok := e.stack.NICInfo()[1]
+	if !ok {
+		t.Fatal("NIC 1 missing from stack")
+	}
+	if info.MTU != 1500 {
+		t.Fatalf("gVisor link MTU = %d, want default 1500", info.MTU)
 	}
 }
 

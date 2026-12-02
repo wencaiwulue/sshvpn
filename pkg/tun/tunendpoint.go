@@ -30,7 +30,8 @@ type tunEndpoint struct {
 	// VpnService MTU on Android), NOT a fixed constant: gVisor sizes its
 	// segments from MTU(), and frames larger than the real device MTU are
 	// dropped silently by the kernel.
-	mtu uint32
+	mtuMu sync.RWMutex
+	mtu   uint32
 	// dead closes exactly once, when either pump goroutine exits
 	// (whatever the reason: TUN conn closed under us, a failed
 	// tun.Write, or ctx cancellation). Callers observe it to detect a
@@ -60,6 +61,8 @@ func (e *tunEndpoint) WritePackets(p stack.PacketBufferList) (int, tcpip.Error) 
 // backing device; when such a physical network doesn't exist, the limit is
 // generally 64k, which includes the maximum size of an IP packet.
 func (e *tunEndpoint) MTU() uint32 {
+	e.mtuMu.RLock()
+	defer e.mtuMu.RUnlock()
 	return e.mtu
 }
 
@@ -234,6 +237,8 @@ func (e *tunEndpoint) ParseHeader(pkt *stack.PacketBuffer) bool {
 // SetMTU updates the maximum transmission unit for the endpoint. Keep the
 // local copy in sync so MTU() stays the single source of truth.
 func (e *tunEndpoint) SetMTU(mtu uint32) {
+	e.mtuMu.Lock()
+	defer e.mtuMu.Unlock()
 	e.mtu = mtu
 	e.endpoint.SetMTU(mtu)
 }
