@@ -56,6 +56,11 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 		log.Debugf("[SRV-UDP] dial %s: %v", Target(id), err)
 		return
 	}
+	handleUDPStream(stream, udpConn)
+}
+
+// handleUDPStream relays a framed stream over an already-connected UDP socket.
+func handleUDPStream(stream net.Conn, udpConn net.Conn) {
 	remote := newIdleConn(udpConn)
 	stream = newIdleConn(stream)
 	defer remote.Close()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -164,51 +165,152 @@ func TestHandleUDPStreamIdleFlowReaped(t *testing.T) {
 }
 
 func TestHandleUDPStreamZeroLengthKeepalivesPreventIdleReaping(t *testing.T) {
-	old := udpIdleTimeout
-	udpIdleTimeout = 150 * time.Millisecond
-	t.Cleanup(func() { udpIdleTimeout = old })
-
+	useShortUDPIdleTimeout(t)
 	target, received := newSilentUDPTarget(t)
+	udpConn, err := net.DialUDP("udp4", nil, target.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := newControlledDeadlineConn(udpConn, testUDPIdleTimeout)
+
 	a, b := net.Pipe()
 	defer a.Close()
-	id := testID("127.0.0.1", uint16(target.LocalAddr().(*net.UDPAddr).Port))
 	done := make(chan struct{})
 	go func() {
-		HandleUDPStream(b, id)
+		// The stream-side deadline is irrelevant to this server-remote regression;
+		// disabling it keeps host scheduling delays out of the virtual idle clock.
+		handleUDPStream(streamWithoutReadDeadlines{Conn: b}, remote)
 		close(done)
 	}()
 
-	// Empty datagrams are valid UDP keepalives. Ten writes spaced 40 ms apart
-	// keep the flow active for 400 ms, well beyond two 150 ms idle periods.
-	for i := 0; i < 10; i++ {
-		// Use a per-write deadline so a heavily loaded race runner cannot
-		// consume one absolute deadline across the whole keepalive sequence.
-		_ = a.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	// These real-time guards only prevent a broken relay from hanging the test;
+	// they are deliberately unrelated to the virtual idle-deadline assertion.
+	const ioTimeout = 30 * time.Second
+	select {
+	case <-remote.reading:
+	case <-time.After(ioTimeout):
+		t.Fatal("server UDP flow did not start reading its remote connection")
+	}
+
+	// Advance virtual idle time by three quarters of a timeout before every
+	// keepalive. Each empty datagram must reach the real UDP target and rearm the
+	// remote deadline before the next advance. Six iterations span 4.5 idle
+	// periods without making survival depend on wall-clock goroutine scheduling.
+	const keepalives = 6
+	for i := 0; i < keepalives; i++ {
+		remote.advance(3 * testUDPIdleTimeout / 4)
+		_ = a.SetWriteDeadline(time.Now().Add(ioTimeout))
 		if err := WriteDatagram(a, nil); err != nil {
 			t.Fatalf("write zero-length keepalive %d: %v", i, err)
+		}
+		select {
+		case got := <-received:
+			if len(got) != 0 {
+				t.Fatalf("target received %q, want an empty datagram", got)
+			}
+		case <-done:
+			t.Fatalf("active flow was reaped before zero-length keepalive %d", i)
+		case <-time.After(ioTimeout):
+			t.Fatalf("target did not receive zero-length keepalive %d", i)
 		}
 		select {
 		case <-done:
 			t.Fatal("active flow was reaped despite zero-length UDP keepalives")
 		default:
 		}
-		time.Sleep(40 * time.Millisecond)
-	}
-	select {
-	case <-done:
-		t.Fatal("active flow was reaped despite zero-length UDP keepalives")
-	default:
 	}
 
-	// Delivery is asserted separately from activity: forwarding the datagram is
-	// what both preserves UDP semantics and rearms the wrapped remote deadline.
-	waitDatagram(t, received, "")
 	_ = a.Close()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(ioTimeout):
 		t.Fatal("server UDP flow did not terminate after stream close")
 	}
+}
+
+// streamWithoutReadDeadlines keeps the tunnel side of the relay open while the
+// test independently controls the remote side's idle clock.
+type streamWithoutReadDeadlines struct {
+	net.Conn
+}
+
+func (streamWithoutReadDeadlines) SetReadDeadline(time.Time) error { return nil }
+
+// controlledDeadlineConn delivers writes through a real UDP socket but models
+// read deadlines with virtual time. A silent target leaves Read blocked until
+// the test advances past the current deadline or closes the connection.
+type controlledDeadlineConn struct {
+	*net.UDPConn
+	timeout time.Duration
+
+	mu        sync.Mutex
+	remaining time.Duration
+	armed     bool
+	changed   chan struct{}
+	reading   chan struct{}
+	closed    chan struct{}
+	readOnce  sync.Once
+	closeOnce sync.Once
+}
+
+func newControlledDeadlineConn(conn *net.UDPConn, timeout time.Duration) *controlledDeadlineConn {
+	return &controlledDeadlineConn{
+		UDPConn: conn,
+		timeout: timeout,
+		changed: make(chan struct{}),
+		reading: make(chan struct{}),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (c *controlledDeadlineConn) SetReadDeadline(deadline time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.armed = !deadline.IsZero()
+	c.remaining = c.timeout
+	c.signalLocked()
+	return nil
+}
+
+func (c *controlledDeadlineConn) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.armed {
+		c.remaining -= d
+	}
+	c.signalLocked()
+}
+
+func (c *controlledDeadlineConn) signalLocked() {
+	close(c.changed)
+	c.changed = make(chan struct{})
+}
+
+func (c *controlledDeadlineConn) Read([]byte) (int, error) {
+	c.readOnce.Do(func() { close(c.reading) })
+	for {
+		c.mu.Lock()
+		if c.armed && c.remaining <= 0 {
+			c.mu.Unlock()
+			return 0, os.ErrDeadlineExceeded
+		}
+		changed := c.changed
+		c.mu.Unlock()
+		select {
+		case <-changed:
+		case <-c.closed:
+			return 0, net.ErrClosed
+		}
+	}
+}
+
+func (c *controlledDeadlineConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		close(c.closed)
+		err = c.UDPConn.Close()
+	})
+	return err
 }
 
 func TestServeUDPConnActiveTrafficPreventsIdleFlowReaping(t *testing.T) {
