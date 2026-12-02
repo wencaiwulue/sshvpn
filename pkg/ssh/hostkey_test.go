@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -87,6 +88,102 @@ func TestHostKeyVerification(t *testing.T) {
 	})
 }
 
+func TestHostKeyVerificationUsesAliasIdentity(t *testing.T) {
+	server := newHostKeyTestServer(t)
+	wrongKeyServer := newHostKeyTestServer(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatalf("create SSH config directory: %v", err)
+	}
+	_, port, err := net.SplitHostPort(server.addr)
+	if err != nil {
+		t.Fatalf("split test server address: %v", err)
+	}
+	config := fmt.Sprintf("Host prod\n  Hostname 127.0.0.1\n  Port %s\n  User test\n", port)
+	if err := os.WriteFile(filepath.Join(home, ".ssh", "config"), []byte(config), 0o600); err != nil {
+		t.Fatalf("write SSH config: %v", err)
+	}
+	knownHostsPath := filepath.Join(t.TempDir(), "known_hosts")
+	writeKnownHosts(t, knownHostsPath, net.JoinHostPort("prod", port), wrongKeyServer.publicKey)
+
+	client, err := DialSshRemote(context.Background(), &SshConfig{
+		ConfigAlias: "prod", Password: "secret", KnownHostsPath: knownHostsPath,
+	}, nil)
+	if client != nil {
+		_ = client.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "knownhosts:") {
+		t.Fatalf("alias-pinned mismatched host key error = %v, want a knownhosts mismatch", err)
+	}
+}
+
+func TestHostKeyVerificationUsesProxyJumpAliasIdentity(t *testing.T) {
+	bastion := newHostKeyTestServer(t)
+	target := newHostKeyTestServer(t)
+	wrongKeyServer := newHostKeyTestServer(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatalf("create SSH config directory: %v", err)
+	}
+	_, bastionPort, err := net.SplitHostPort(bastion.addr)
+	if err != nil {
+		t.Fatalf("split bastion address: %v", err)
+	}
+	_, targetPort, err := net.SplitHostPort(target.addr)
+	if err != nil {
+		t.Fatalf("split target address: %v", err)
+	}
+	config := fmt.Sprintf(`Host prod
+  Hostname 127.0.0.1
+  Port %s
+  User test
+  ProxyJump jump
+Host jump
+  Hostname 127.0.0.1
+  Port %s
+  User test
+`, targetPort, bastionPort)
+	if err := os.WriteFile(filepath.Join(home, ".ssh", "config"), []byte(config), 0o600); err != nil {
+		t.Fatalf("write SSH config: %v", err)
+	}
+	knownHostsPath := filepath.Join(t.TempDir(), "known_hosts")
+	writeKnownHosts(t, knownHostsPath, net.JoinHostPort("jump", bastionPort), bastion.publicKey)
+	f, err := os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("open known_hosts for target pin: %v", err)
+	}
+	line := knownhosts.Line([]string{knownhosts.Normalize(net.JoinHostPort("prod", targetPort))}, wrongKeyServer.publicKey)
+	if _, err = fmt.Fprintln(f, line); err != nil {
+		_ = f.Close()
+		t.Fatalf("append target known_hosts pin: %v", err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatalf("close known_hosts: %v", err)
+	}
+
+	client, err := DialSshRemote(context.Background(), &SshConfig{
+		ConfigAlias: "prod", Password: "secret", KnownHostsPath: knownHostsPath,
+	}, nil)
+	if client != nil {
+		_ = client.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "knownhosts:") {
+		t.Fatalf("ProxyJump alias-pinned mismatched host key error = %v, want a knownhosts mismatch", err)
+	}
+}
+
+func TestExpandHomePathNativeWindowsSeparator(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	got := expandHomePath(`~\.ssh\known_hosts`)
+	want := filepath.Join(home, ".ssh", "known_hosts")
+	if got != want {
+		t.Fatalf("expandHomePath native Windows path = %q, want %q", got, want)
+	}
+}
+
 func writeKnownHosts(t *testing.T, path, addr string, key gossh.PublicKey) {
 	t.Helper()
 	line := knownhosts.Line([]string{knownhosts.Normalize(addr)}, key)
@@ -146,7 +243,42 @@ func serveHostKeyTestConn(conn net.Conn, config *gossh.ServerConfig) {
 	}
 	defer serverConn.Close()
 	go gossh.DiscardRequests(requests)
-	for channel := range channels {
-		_ = channel.Reject(gossh.UnknownChannelType, "test server accepts no channels")
+	for newChannel := range channels {
+		if newChannel.ChannelType() != "direct-tcpip" {
+			_ = newChannel.Reject(gossh.UnknownChannelType, "test server accepts only direct-tcpip channels")
+			continue
+		}
+		var request struct {
+			DestinationHost string
+			DestinationPort uint32
+			OriginHost      string
+			OriginPort      uint32
+		}
+		if err := gossh.Unmarshal(newChannel.ExtraData(), &request); err != nil {
+			_ = newChannel.Reject(gossh.ConnectionFailed, "invalid direct-tcpip request")
+			continue
+		}
+		target, err := net.DialTimeout("tcp", net.JoinHostPort(request.DestinationHost, fmt.Sprint(request.DestinationPort)), 5*time.Second)
+		if err != nil {
+			_ = newChannel.Reject(gossh.ConnectionFailed, "test target is unavailable")
+			continue
+		}
+		channel, requests, err := newChannel.Accept()
+		if err != nil {
+			_ = target.Close()
+			continue
+		}
+		go gossh.DiscardRequests(requests)
+		go func() {
+			defer channel.Close()
+			defer target.Close()
+			done := make(chan struct{})
+			go func() {
+				_, _ = io.Copy(target, channel)
+				close(done)
+			}()
+			_, _ = io.Copy(channel, target)
+			<-done
+		}()
 	}
 }

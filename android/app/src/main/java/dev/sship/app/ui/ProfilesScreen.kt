@@ -255,7 +255,7 @@ fun ProfilesScreen() {
                     editing = null
                 }
             },
-            onSave = { updated, markImportsCommitted ->
+            onSave = { updated, clearHostKeyPin, markImportsCommitted ->
                 if (!profilesViewModel.beginSave(intent.id)) return@ProfileEditor
                 val onComplete: (Result<Unit>) -> Unit = { result ->
                     profilesViewModel.completeSave(intent.id, result)
@@ -264,7 +264,7 @@ fun ProfilesScreen() {
                 if (intent.isNew) {
                     ProfilesStore.add(context, updated, onComplete)
                 } else {
-                    ProfilesStore.update(context, updated, onComplete)
+                    ProfilesStore.update(context, updated, clearHostKeyPin, onComplete)
                 }
             },
         )
@@ -277,7 +277,7 @@ fun ProfileEditor(
     isNew: Boolean,
     saving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (Profile, () -> Unit) -> Unit,
+    onSave: (Profile, Boolean, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -286,7 +286,10 @@ fun ProfileEditor(
     var user by rememberSaveable(initial.id) { mutableStateOf(initial.user) }
     var password by rememberSaveable(initial.id) { mutableStateOf(initial.password) }
     var keyfilePath by rememberSaveable(initial.id) { mutableStateOf(initial.keyfilePath) }
-    var hostKeyPin by rememberSaveable(initial.id) { mutableStateOf(initial.hostKeyPin) }
+    var hostKeyPinCleared by rememberSaveable(initial.id) { mutableStateOf(false) }
+    // Recompose from the latest store value so a background first-connect pin
+    // is preserved by unrelated edits. Only the explicit clear action wins.
+    val hostKeyPin = if (hostKeyPinCleared) "" else initial.hostKeyPin
     var mode by rememberSaveable(initial.id) { mutableStateOf(initial.mode) }
     var pac by rememberSaveable(initial.id) { mutableStateOf(initial.pac) }
     var port by rememberSaveable(initial.id) { mutableStateOf(initial.port.toString()) }
@@ -416,7 +419,7 @@ fun ProfileEditor(
                 }
                 if (hostKeyPin.isNotEmpty()) {
                     Text("Pinned SSH host key: $hostKeyPin", style = MaterialTheme.typography.bodySmall)
-                    TextButton(enabled = !saving, onClick = { hostKeyPin = "" }) {
+                    TextButton(enabled = !saving, onClick = { hostKeyPinCleared = true }) {
                         Text("Clear host key pin")
                     }
                 }
@@ -466,7 +469,7 @@ fun ProfileEditor(
                         pac = pac,
                         port = requireNotNull(parsedPort),
                     )
-                    onSave(updated) {
+                    onSave(updated, hostKeyPinCleared) {
                         // Store update commits the profile, performs best-effort
                         // old-file cleanup, then invokes this ownership transfer.
                         importedKeyPaths = importedKeyPaths - updated.keyfilePath

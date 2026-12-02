@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -21,7 +22,10 @@ func TestEngineE2E(t *testing.T) {
 	defer cancel()
 
 	cfg := Config{
-		SSH:  ssh.SshConfig{Addr: "127.0.0.1:2223", User: "root", Password: "testpassword"},
+		SSH: ssh.SshConfig{
+			Addr: "127.0.0.1:2223", User: "root", Password: "testpassword",
+			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		},
 		Port: 56788,
 		MTU:  1500,
 	}
@@ -60,7 +64,10 @@ func TestPrepareAfterSuccessfulPrepare(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cfg := Config{
-		SSH:  ssh.SshConfig{Addr: "127.0.0.1:2223", User: "root", Password: "testpassword"},
+		SSH: ssh.SshConfig{
+			Addr: "127.0.0.1:2223", User: "root", Password: "testpassword",
+			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		},
 		Port: 56788,
 		MTU:  1500,
 	}
@@ -109,7 +116,10 @@ func TestEngineLinkClosedFiresDoneE2E(t *testing.T) {
 	defer cancel()
 
 	cfg := Config{
-		SSH:  ssh.SshConfig{Addr: "127.0.0.1:2223", User: "root", Password: "testpassword"},
+		SSH: ssh.SshConfig{
+			Addr: "127.0.0.1:2223", User: "root", Password: "testpassword",
+			KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+		},
 		Port: 56788,
 		MTU:  1500,
 	}
