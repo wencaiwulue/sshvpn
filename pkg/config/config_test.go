@@ -150,7 +150,7 @@ func TestInvalidLogLevelWarns(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			hook.Reset()
-			logger.SetLevel(log.DebugLevel)
+			logger.SetLevel(log.ErrorLevel)
 			if err := tt.apply(); err != nil {
 				t.Fatalf("Apply() error = %v", err)
 			}
