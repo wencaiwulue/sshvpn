@@ -57,10 +57,22 @@ type EventListener interface {
 	OnDisconnected(reason string)
 }
 
+// coreEngine is the mobile wrapper's test seam. Production always uses
+// *engine.Engine; tests can exercise wrapper lifecycle decisions without an
+// external SSH server or a kernel TUN device.
+type coreEngine interface {
+	Prepare(context.Context, engine.Config, engine.SocketProtector) error
+	DnsServers() []string
+	Start(net.Conn) error
+	Done() <-chan error
+	Stop()
+	Close()
+}
+
 // Engine adapts pkg/engine to the gomobile surface. One Engine per VPN
 // session; Stop is terminal (create a new Engine for a reconnect).
 type Engine struct {
-	eng    *engine.Engine
+	eng    coreEngine
 	config engine.Config
 
 	ctx    context.Context
@@ -118,8 +130,13 @@ func (e *Engine) Prepare(cfg *MobileConfig, p SocketProtector) (string, error) {
 		prot = protectorAdapter{p: p}
 	}
 	if err := e.eng.Prepare(e.ctx, e.config, prot); err != nil {
-		// The engine keeps partially-prepared resources on a failed
-		// Prepare; release them so a retry starts clean.
+		if errors.Is(err, engine.ErrAlreadyPrepared) {
+			// Rejecting a duplicate call must not tear down the live session
+			// established by the first successful Prepare.
+			return "", err
+		}
+		// Preserve cleanup after genuine initial-prepare failures so a retry
+		// starts clean.
 		e.eng.Close()
 		return "", err
 	}
