@@ -26,17 +26,39 @@ data class Profile(
     }
 
     companion object {
-        fun fromJson(o: JSONObject) = Profile(
-            id = o.getString("id"), name = o.getString("name"),
-            addr = o.getString("addr"), user = o.getString("user"),
-            password = o.optString("password", ""),
-            keyfilePath = o.optString("keyfile", ""),
-            hostKeyPin = o.optString("hostKeyPin", ""),
-            generation = o.optLong("generation", 0),
-            mode = o.optString("mode", "global"),
-            pac = o.optString("pac", ""),
-            port = o.optInt("port", 56788),
-        )
+        fun fromJson(o: JSONObject): Profile {
+            // Schema contract: required fields must be non-empty strings. Missing,
+            // wrongly typed, or empty required fields throw so the store drops
+            // only this entry with Log.w. A present port must be an Int in range;
+            // numeric strings are deliberately rejected instead of coerced.
+            fun requiredString(key: String): String {
+                val value = o.get(key)
+                require(value is String) { "field $key must be a string" }
+                require(value.isNotEmpty()) { "field $key must not be empty" }
+                return value
+            }
+
+            val mode = o.optString("mode", "global")
+            require(mode == "global" || mode == "pac") { "field mode must be global or pac" }
+            val port = if (o.has("port")) {
+                val value = o.get("port")
+                require(value is Int) { "field port must be an integer" }
+                require(value in 1..65535) { "field port must be in 1..65535" }
+                value
+            } else 56788
+
+            return Profile(
+                id = requiredString("id"), name = requiredString("name"),
+                addr = requiredString("addr"), user = requiredString("user"),
+                password = o.optString("password", ""),
+                keyfilePath = o.optString("keyfile", ""),
+                hostKeyPin = o.optString("hostKeyPin", ""),
+                generation = o.optLong("generation", 0),
+                mode = mode,
+                pac = o.optString("pac", ""),
+                port = port,
+            )
+        }
     }
 }
 
