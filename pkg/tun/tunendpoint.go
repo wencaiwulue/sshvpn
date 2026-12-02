@@ -155,8 +155,8 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 					}
 					// The TUN conn can be closed under us (e.g. Android
 					// closing the VpnService fd). The data path must never
-					// take the process down (v1.1.0 spec: no log.Fatal in
-					// the data path) — log and stop the pump.
+					// take the process down (v1.1.0 spec: no process-exit
+					// logging in the data path) — log and stop the pump.
 					log.Errorf("[TUN] failed to write data to tun device: %v", err)
 					return
 				}
