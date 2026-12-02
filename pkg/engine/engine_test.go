@@ -72,6 +72,40 @@ func TestPrepareRetryAfterFailure(t *testing.T) {
 	}
 }
 
+func TestPrepareAfterCloseCanPrepareAgain(t *testing.T) {
+	originalDial, originalRemoteRun, originalOpenTunnel := dialSSHRemote, remoteRun, openTunnel
+	t.Cleanup(func() {
+		dialSSHRemote, remoteRun, openTunnel = originalDial, originalRemoteRun, originalOpenTunnel
+	})
+	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
+		return &gossh.Client{Conn: &fakeSSHConn{}}, nil
+	}
+	remoteRun = func(*gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+		return []byte("nameserver 1.1.1.1\n"), nil, nil
+	}
+	var peers []net.Conn
+	t.Cleanup(func() {
+		for _, peer := range peers {
+			_ = peer.Close()
+		}
+	})
+	openTunnel = func(*gossh.Client, string) (*yamux.Session, error) {
+		tunnel, peer := net.Pipe()
+		peers = append(peers, peer)
+		return yamux.Client(tunnel, nil)
+	}
+
+	e := New()
+	t.Cleanup(e.Close)
+	if err := e.Prepare(context.Background(), Config{}, nil); err != nil {
+		t.Fatalf("first Prepare: %v", err)
+	}
+	e.Close()
+	if err := e.Prepare(context.Background(), Config{}, nil); err != nil {
+		t.Fatalf("Prepare after Close: %v", err)
+	}
+}
+
 // closeTrackingSSHConn proves when an acquired SSH client is actually closed.
 type closeTrackingSSHConn struct {
 	fakeSSHConn

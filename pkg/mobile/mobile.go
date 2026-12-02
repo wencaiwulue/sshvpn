@@ -140,14 +140,9 @@ func (e *Engine) Prepare(cfg *MobileConfig, p SocketProtector) (string, error) {
 		prot = protectorAdapter{p: p}
 	}
 	if err := e.eng.Prepare(e.ctx, e.config, prot); err != nil {
-		if errors.Is(err, engine.ErrAlreadyPrepared) {
-			// Rejecting a duplicate call must not tear down the live session
-			// established by the first successful Prepare.
-			return "", err
-		}
-		// Preserve cleanup after genuine initial-prepare failures so a retry
-		// starts clean.
-		e.eng.Close()
+		// Core Prepare owns attempt-local cleanup on every failure. In
+		// particular, an overlapping failed attempt must not Close a session
+		// that another attempt successfully committed in the meantime.
 		return "", err
 	}
 	return androidDNSServers(e.eng.DnsServers())

@@ -153,6 +153,10 @@ object ProfilesStore {
     }
 
     private suspend fun addTransaction(ctx: Context, p: Profile): Result<Unit> = mutex.withLock {
+        val validationErrors = p.validationErrors()
+        if (validationErrors.isNotEmpty()) {
+            return@withLock Result.failure(InvalidProfileException(validationErrors))
+        }
         if (_profiles.value.any { it.id == p.id }) {
             return@withLock Result.failure(ProfileAlreadyExistsException(p.id))
         }
@@ -164,6 +168,10 @@ object ProfilesStore {
         p: Profile,
         clearHostKeyPin: Boolean,
     ): Result<Unit> = mutex.withLock {
+        val validationErrors = p.validationErrors()
+        if (validationErrors.isNotEmpty()) {
+            return@withLock Result.failure(InvalidProfileException(validationErrors))
+        }
         val previous = _profiles.value.firstOrNull { it.id == p.id }
             ?: return@withLock Result.failure(ProfileNotFoundException(p.id))
         // Compute from the latest list only after taking the transaction lock.

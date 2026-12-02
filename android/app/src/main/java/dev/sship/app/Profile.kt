@@ -4,6 +4,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+enum class ProfileField { ID, ADDRESS, USER, PORT, MODE }
+
+data class ProfileFieldError(val field: ProfileField, val message: String)
+
+class InvalidProfileException(val errors: List<ProfileFieldError>) :
+    IllegalArgumentException(errors.joinToString("; ") { "${it.field}: ${it.message}" })
+
 data class Profile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -17,6 +24,24 @@ data class Profile(
     val pac: String = "",         // local path or https URL
     val port: Int = 56788,
 ) {
+    // Display name is deliberately optional. Older editors could save it empty,
+    // so every display surface falls back to the stable, useful SSH address.
+    val displayName: String
+        get() = name.ifEmpty { addr }
+
+    // Shared mutation contract used by both the editor and ProfilesStore:
+    // id/addr/user are required non-empty; display name may be empty; port and
+    // mode use the same constraints as JSON deserialization.
+    fun validationErrors(): List<ProfileFieldError> = buildList {
+        if (id.isEmpty()) add(ProfileFieldError(ProfileField.ID, "Profile id is required"))
+        if (addr.isEmpty()) add(ProfileFieldError(ProfileField.ADDRESS, "SSH address is required"))
+        if (user.isEmpty()) add(ProfileFieldError(ProfileField.USER, "User is required"))
+        if (port !in 1..65535) add(ProfileFieldError(ProfileField.PORT, "Port must be between 1 and 65535"))
+        if (mode != "global" && mode != "pac") {
+            add(ProfileFieldError(ProfileField.MODE, "Mode must be global or pac"))
+        }
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("name", name); put("addr", addr); put("user", user)
         put("password", password); put("keyfile", keyfilePath)
@@ -27,14 +52,13 @@ data class Profile(
 
     companion object {
         fun fromJson(o: JSONObject): Profile {
-            // Schema contract: required fields must be non-empty strings. Missing,
-            // wrongly typed, or empty required fields throw so the store drops
-            // only this entry with Log.w. A present port must be an Int in range;
-            // numeric strings are deliberately rejected instead of coerced.
-            fun requiredString(key: String): String {
+            // Load schema: required keys must be strings with the correct types.
+            // id/addr/user must also be non-empty. name remains presence/type
+            // checked but may be empty so records saved by older editors survive.
+            fun requiredString(key: String, nonEmpty: Boolean = true): String {
                 val value = o.get(key)
                 require(value is String) { "field $key must be a string" }
-                require(value.isNotEmpty()) { "field $key must not be empty" }
+                require(!nonEmpty || value.isNotEmpty()) { "field $key must not be empty" }
                 return value
             }
 
@@ -48,7 +72,7 @@ data class Profile(
             } else 56788
 
             return Profile(
-                id = requiredString("id"), name = requiredString("name"),
+                id = requiredString("id"), name = requiredString("name", nonEmpty = false),
                 addr = requiredString("addr"), user = requiredString("user"),
                 password = o.optString("password", ""),
                 keyfilePath = o.optString("keyfile", ""),

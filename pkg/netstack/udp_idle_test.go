@@ -163,6 +163,54 @@ func TestHandleUDPStreamIdleFlowReaped(t *testing.T) {
 	}
 }
 
+func TestHandleUDPStreamZeroLengthKeepalivesPreventIdleReaping(t *testing.T) {
+	old := udpIdleTimeout
+	udpIdleTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { udpIdleTimeout = old })
+
+	target, received := newSilentUDPTarget(t)
+	a, b := net.Pipe()
+	defer a.Close()
+	id := testID("127.0.0.1", uint16(target.LocalAddr().(*net.UDPAddr).Port))
+	done := make(chan struct{})
+	go func() {
+		HandleUDPStream(b, id)
+		close(done)
+	}()
+
+	// Empty datagrams are valid UDP keepalives. Ten writes spaced 40 ms apart
+	// keep the flow active for 400 ms, well beyond two 150 ms idle periods.
+	for i := 0; i < 10; i++ {
+		// Use a per-write deadline so a heavily loaded race runner cannot
+		// consume one absolute deadline across the whole keepalive sequence.
+		_ = a.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		if err := WriteDatagram(a, nil); err != nil {
+			t.Fatalf("write zero-length keepalive %d: %v", i, err)
+		}
+		select {
+		case <-done:
+			t.Fatal("active flow was reaped despite zero-length UDP keepalives")
+		default:
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	select {
+	case <-done:
+		t.Fatal("active flow was reaped despite zero-length UDP keepalives")
+	default:
+	}
+
+	// Delivery is asserted separately from activity: forwarding the datagram is
+	// what both preserves UDP semantics and rearms the wrapped remote deadline.
+	waitDatagram(t, received, "")
+	_ = a.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server UDP flow did not terminate after stream close")
+	}
+}
+
 func TestServeUDPConnActiveTrafficPreventsIdleFlowReaping(t *testing.T) {
 	useShortUDPIdleTimeout(t)
 	const activeDatagrams = 25

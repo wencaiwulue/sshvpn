@@ -106,8 +106,18 @@ class SshipVpnService : VpnService() {
             ACTION_CONNECT -> {
                 val raw = intent.getStringExtra(EXTRA_PROFILE)
                 if (raw != null) {
-                    val p = Profile.fromJson(JSONObject(raw))
-                    startAsForeground("Connecting… ${p.name}")
+                    val p = try {
+                        Profile.fromJson(JSONObject(raw))
+                    } catch (e: Exception) {
+                        // Intent extras cross a process/service boundary and can
+                        // be stale or corrupt. Never let schema/JSON exceptions
+                        // escape onto Android's main thread.
+                        val reason = "Invalid profile data; edit and save the profile again"
+                        startAsForeground("Connection failed")
+                        scope.launch { failConnect(reason) }
+                        return START_NOT_STICKY
+                    }
+                    startAsForeground("Connecting… ${p.displayName}")
                     scope.launch { replaceConnectCycle(p) }
                 } else {
                     startPersistedConnect()
@@ -142,7 +152,7 @@ class SshipVpnService : VpnService() {
                 stopSelf()
                 return@launch
             }
-            notify("Connecting… ${p.name}")
+            notify("Connecting… ${p.displayName}")
             replaceConnectCycle(p)
         }
     }
@@ -156,6 +166,18 @@ class SshipVpnService : VpnService() {
         val generation = ++connectGeneration
         profile = p
         connectJob = scope.launch { connectWithRetry(p, generation, resumed = false) }
+    }
+
+    /** End a malformed-intent cycle without crashing or retrying stale data. */
+    private fun failConnect(reason: String) {
+        connectJob?.cancel()
+        connectGeneration++
+        profile = null
+        teardown()
+        VpnController.update(VpnState.Failed(reason))
+        notify("Failed: $reason")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     /** Runs only on the service's confined dispatcher. */
@@ -196,7 +218,7 @@ class SshipVpnService : VpnService() {
             if (immediate) {
                 immediate = false
             } else {
-                VpnController.update(VpnState.Reconnecting(attemptProfile.name, attempt))
+                VpnController.update(VpnState.Reconnecting(attemptProfile.displayName, attempt))
                 delay(backoffMs)
                 backoffMs = minOf(backoffMs * 2, MAX_BACKOFF_MS)
                 if (!isCurrentCycle(p, generation)) return
@@ -225,7 +247,7 @@ class SshipVpnService : VpnService() {
      * classify.
      */
     private suspend fun connectOnce(p: Profile, generation: Long): Exception? {
-        VpnController.update(VpnState.Preparing(p.name))
+        VpnController.update(VpnState.Preparing(p.displayName))
         val eng = Engine()
         // Publish before the blocking bridge call: disconnect/revoke and a
         // replacement profile must be able to Stop this exact engine. The
@@ -252,7 +274,7 @@ class SshipVpnService : VpnService() {
             if (engine !== eng || !isCurrentCycle(p, generation)) {
                 throw CancellationException("VPN connect cycle superseded")
             }
-            VpnController.update(VpnState.Connecting(activeProfile.name))
+            VpnController.update(VpnState.Connecting(activeProfile.displayName))
             val builder = Builder()
                 .setSession("sship")
                 .setMtu(MTU)
@@ -285,9 +307,9 @@ class SshipVpnService : VpnService() {
             eng.start(rawFd, MTU, listenerFor(eng, activeProfile, generation))
             currentCoroutineContext().ensureActive()
             engine = eng
-            VpnController.update(VpnState.Connected(activeProfile.name, System.currentTimeMillis()))
+            VpnController.update(VpnState.Connected(activeProfile.displayName, System.currentTimeMillis()))
             Mobile.addLog("app: VPN connected")
-            notify("Connected · ${activeProfile.name}")
+            notify("Connected · ${activeProfile.displayName}")
             return null
         } catch (ce: CancellationException) {
             cleanupFailedCycle(eng, fd)
@@ -312,7 +334,7 @@ class SshipVpnService : VpnService() {
             applicationContext, p.id, p.generation, fingerprint,
         ).fold(
             onSuccess = { pinned ->
-                Mobile.addLog("app: pinned SSH host key $fingerprint for profile ${p.name}")
+                Mobile.addLog("app: pinned SSH host key $fingerprint for profile ${p.displayName}")
                 pinned
             },
             onFailure = { throw it },
@@ -374,9 +396,13 @@ class SshipVpnService : VpnService() {
         setMTU(MTU)
     }
 
-    private fun humanReason(e: Exception): String {
+    internal fun humanReason(e: Exception): String {
         val msg = e.message ?: e.toString()
         return when {
+            e is ProfileGenerationMismatchException ->
+                "Profile changed while connecting; reconnect to use the latest settings"
+            e is ProfileNotFoundException ->
+                "Profile was deleted while connecting; reconnect with another saved profile"
             e is VpnPermissionDeniedException -> VPN_CONSENT_GUIDANCE
             isAuthFailure(msg) -> "Authentication failed — check the password or key"
             msg.contains("connect: connection refused", ignoreCase = true) ->
@@ -396,7 +422,10 @@ class SshipVpnService : VpnService() {
 
     // Permanent authentication, consent, and local configuration failures do
     // not self-heal. Transient network/tunnel failures use the bounded backoff.
-    private fun isRetriable(e: Exception): Boolean {
+    internal fun isRetriable(e: Exception): Boolean {
+        // The merge failed against an edited/deleted store generation. Retrying
+        // would reuse this cycle's unchanged stale snapshot and can never heal.
+        if (e is ProfileGenerationMismatchException || e is ProfileNotFoundException) return false
         if (e is VpnPermissionDeniedException) return false
         val msg = e.message ?: return false
         if (isAuthFailure(msg)) return false
