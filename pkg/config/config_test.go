@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 const clientYAML = `
@@ -104,5 +107,66 @@ func TestLoadServerConfig(t *testing.T) {
 	}
 	if cfg.ListenAddr != "127.0.0.1:56790" || cfg.LogLevel != "warn" {
 		t.Errorf("server cfg = %+v", cfg)
+	}
+}
+
+func TestInvalidLogLevelWarns(t *testing.T) {
+	logger := log.StandardLogger()
+	originalOut := logger.Out
+	originalLevel := logger.Level
+	originalHooks := make(log.LevelHooks, len(logger.Hooks))
+	for level, hooks := range logger.Hooks {
+		originalHooks[level] = append([]log.Hook(nil), hooks...)
+	}
+	hook := logtest.NewGlobal()
+	defer func() {
+		logger.SetOutput(originalOut)
+		logger.SetLevel(originalLevel)
+		logger.ReplaceHooks(originalHooks)
+	}()
+
+	tests := []struct {
+		name  string
+		apply func() error
+	}{
+		{
+			name: "client",
+			apply: func() error {
+				cfg := DefaultClientConfig()
+				cfg.SSH.Addr = "203.0.113.10:22"
+				cfg.LogLevel = "bogus"
+				return cfg.Apply()
+			},
+		},
+		{
+			name: "server",
+			apply: func() error {
+				cfg := DefaultServerConfig()
+				cfg.LogLevel = "bogus"
+				return cfg.Apply()
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hook.Reset()
+			logger.SetLevel(log.DebugLevel)
+			if err := tt.apply(); err != nil {
+				t.Fatalf("Apply() error = %v", err)
+			}
+			entry := hook.LastEntry()
+			if entry == nil {
+				t.Fatal("Apply() did not log an invalid log-level warning")
+			}
+			if entry.Level != log.WarnLevel {
+				t.Errorf("log level = %s, want warning", entry.Level)
+			}
+			if entry.Message != `invalid log-level "bogus", using info` {
+				t.Errorf("log message = %q", entry.Message)
+			}
+			if got := log.GetLevel(); got != log.InfoLevel {
+				t.Errorf("effective log level = %s, want info", got)
+			}
+		})
 	}
 }
