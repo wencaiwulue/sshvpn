@@ -243,6 +243,12 @@ so **no root access is required**. Android displays a VPN consent dialog before
 the first connection and keeps a foreground-service notification visible while
 the tunnel is active.
 
+**IP version per profile:** the profile editor has a stack selector — `dual`
+(default), `ipv4 only`, `ipv6 only`. If a network's IPv6 path is broken
+(e.g. dual-stack sites like Google/Bing hang while IPv4-only sites work),
+switching the profile to **ipv4 only** routes just the IPv4 family through the
+VPN and leaves the rest alone.
+
 ### Install and connect
 
 1. Download `sship-app_<tag>.apk` from

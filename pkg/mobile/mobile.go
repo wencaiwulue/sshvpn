@@ -40,6 +40,10 @@ type MobileConfig struct {
 	Mode       string // "global" | "pac"
 	Pac        string
 	Port       int32
+	// Stack selects the IP version on the VPN interface: "dual" (default),
+	// "ipv4" or "ipv6". The VpnService.Builder applies it; the engine's
+	// gVisor stack always registers both protocols.
+	Stack string
 	// MTU is the gVisor link MTU (0 → 1500). Set it to the same value the
 	// app gave VpnService.Builder.setMtu: frames larger than the device MTU
 	// are dropped silently by the kernel. The TUN device MTU itself is the
