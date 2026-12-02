@@ -208,3 +208,25 @@ func TestTunEndpointMTUFromConstructor(t *testing.T) {
 		}
 	}
 }
+
+func TestTunEndpointMTUConcurrentAccess(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ep, _ := NewTunEndpoint(ctx, newErrConn(), 1500)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			ep.SetMTU(uint32(1280 + i%221))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			_ = ep.MTU()
+		}
+	}()
+	wg.Wait()
+}

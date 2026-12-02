@@ -7,8 +7,29 @@ package engine
 
 import (
 	"net"
+	"sync"
 	"syscall"
+	"time"
+
+	log "github.com/sirupsen/logrus"
 )
+
+var protectFailureLog struct {
+	sync.Mutex
+	last time.Time
+}
+
+func logProtectFailure(err error) {
+	now := time.Now()
+	protectFailureLog.Lock()
+	if !protectFailureLog.last.IsZero() && now.Sub(protectFailureLog.last) < time.Minute {
+		protectFailureLog.Unlock()
+		return
+	}
+	protectFailureLog.last = now
+	protectFailureLog.Unlock()
+	log.Warnf("socket protect failed: %v", err)
+}
 
 // SocketProtector excludes a socket from the VPN routing table. On Android
 // this is VpnService.protect(fd); without it the app's own SSH/PAC-direct
@@ -32,7 +53,9 @@ func NewProtectedDialer(p SocketProtector) *net.Dialer {
 				// best effort: a failed protect only means the socket may
 				// route through the VPN; addDisallowedApplication is the
 				// second line of defense on Android.
-				_ = p.Protect(int(fd))
+				if err := p.Protect(int(fd)); err != nil {
+					logProtectFailure(err)
+				}
 			})
 		},
 	}
