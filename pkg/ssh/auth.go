@@ -51,9 +51,7 @@ func (conf SshConfig) GetAuth() ([]gossh.AuthMethod, error) {
 }
 
 func publicKeyFile(file string) (gossh.AuthMethod, error) {
-	if len(file) != 0 && file[0] == '~' {
-		file = filepath.Join(homeDir(), file[1:])
-	}
+	file = expandHomePath(file)
 	file, err := filepath.Abs(file)
 	if err != nil {
 		return nil, fmt.Errorf("cannot resolve SSH key file path %s: %w: %w", file, err, ErrSSHAuth)

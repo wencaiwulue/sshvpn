@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 
 	log "github.com/sirupsen/logrus"
 	gossh "golang.org/x/crypto/ssh"
@@ -27,8 +26,8 @@ func HostKeyCallback(conf *SshConfig) gossh.HostKeyCallback {
 	path := conf.KnownHostsPath
 	if path == "" {
 		path = filepath.Join(homeDir(), ".ssh", "known_hosts")
-	} else if path == "~" || strings.HasPrefix(path, "~/") {
-		path = filepath.Join(homeDir(), strings.TrimPrefix(path, "~"))
+	} else {
+		path = expandHomePath(path)
 	}
 	knownHosts, err := knownhosts.New(path)
 	if err != nil {
@@ -50,6 +49,21 @@ func HostKeyCallback(conf *SshConfig) gossh.HostKeyCallback {
 		}
 		return fmt.Errorf("host key mismatch for %s: %w", hostname, err)
 	}
+}
+
+// hostKeyIdentity preserves the SSH config alias as the known_hosts lookup
+// name while the connection itself continues to dial the resolved address.
+// NewClientConn passes this value to HostKeyCallback; knownhosts.Normalize
+// removes the default port and brackets non-default alias ports as expected.
+func hostKeyIdentity(conf *SshConfig) string {
+	if conf.ConfigAlias == "" {
+		return conf.Addr
+	}
+	_, port, err := net.SplitHostPort(conf.Addr)
+	if err != nil {
+		port = "22"
+	}
+	return net.JoinHostPort(conf.ConfigAlias, port)
 }
 
 func acceptAndWarn(hostname string, _ net.Addr, key gossh.PublicKey) error {
