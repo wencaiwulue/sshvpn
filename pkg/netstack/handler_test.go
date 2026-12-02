@@ -3,10 +3,13 @@ package netstack
 import (
 	"bufio"
 	"bytes"
+	"fmt"
+	"io"
 	"net"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/yamux"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
@@ -118,6 +121,96 @@ func TestHandleUDPStreamTerminatesWhenStreamCloses(t *testing.T) {
 		// handler returned: goroutine and UDP socket released
 	case <-time.After(3 * time.Second):
 		t.Fatal("HandleUDPStream did not return after stream close (goroutine/socket leak)")
+	}
+}
+
+func TestHandleTCPStreamDeliversResponseAfterHalfClose(t *testing.T) {
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	const request = "request followed by FIN"
+	const response = "response after client half-close"
+	targetDone := make(chan error, 1)
+	go func() {
+		conn, err := target.Accept()
+		if err != nil {
+			targetDone <- err
+			return
+		}
+		defer conn.Close()
+		got, err := io.ReadAll(conn)
+		if err != nil {
+			targetDone <- fmt.Errorf("read request through EOF: %w", err)
+			return
+		}
+		if string(got) != request {
+			targetDone <- fmt.Errorf("request = %q, want %q", got, request)
+			return
+		}
+		if _, err := conn.Write([]byte(response)); err != nil {
+			targetDone <- fmt.Errorf("write response: %w", err)
+			return
+		}
+		targetDone <- nil
+	}()
+
+	clientTransport, serverTransport := net.Pipe()
+	clientSession, err := yamux.Client(clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+	serverSession, err := yamux.Server(serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientStream, err := clientSession.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverStream, err := serverSession.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetAddr := target.Addr().(*net.TCPAddr)
+	id := testID("127.0.0.1", uint16(targetAddr.Port))
+	handlerDone := make(chan struct{})
+	go func() {
+		HandleTCPStream(serverStream, id)
+		close(handlerDone)
+	}()
+
+	if _, err := clientStream.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	// yamux Close sends a FIN and prohibits further local writes, but reads
+	// remain available until the peer's FIN. It therefore acts as CloseWrite.
+	if err := clientStream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = clientStream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got, err := io.ReadAll(clientStream)
+	if err != nil {
+		t.Fatalf("read response after half-close: %v", err)
+	}
+	if string(got) != response {
+		t.Fatalf("response after half-close = %q, want %q", got, response)
+	}
+	select {
+	case err := <-targetDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("EOF-delimited target did not finish")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("TCP handler did not finish after both sides closed")
 	}
 }
 

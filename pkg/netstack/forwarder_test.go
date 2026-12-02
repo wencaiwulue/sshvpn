@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,6 +154,227 @@ func TestDialRemotePassesContextToTunnelDialer(t *testing.T) {
 // that chooses the dialer: dialRemote with a direct router must call the
 // injected DirectDialer, never net.DialTimeout, and the TCP/UDP forwarders
 // must accept it without panicking.
+type udpTestFlow struct {
+	src     tcpip.Address
+	dst     tcpip.Address
+	srcPort uint16
+	dstPort uint16
+}
+
+// newUDPForwarderTestStack returns a promiscuous, spoofing channel-NIC stack
+// whose UDP packets enter the real UDPForwarder, just as packets from TUN do.
+func newUDPForwarderTestStack(t *testing.T, dd DirectDialer, onAnswer func([]byte)) (*stack.Stack, *channel.Endpoint, udpTestFlow) {
+	t.Helper()
+	s := stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+		HandleLocal:        false,
+	})
+	ch := channel.New(256, 1500, "")
+	if err := s.CreateNIC(1, ch); err != nil {
+		t.Fatalf("CreateNIC: %v", err)
+	}
+	s.SetPromiscuousMode(1, true)
+	s.SetSpoofing(1, true)
+	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, UDPForwarder(s, staticRouter{direct: true}, nil, dd, onAnswer))
+	t.Cleanup(s.Destroy)
+	return s, ch, udpTestFlow{
+		src:     tcpip.AddrFromSlice(net.ParseIP("192.168.0.1").To4()),
+		dst:     tcpip.AddrFromSlice(net.ParseIP("1.2.3.4").To4()),
+		srcPort: 54321,
+	}
+}
+
+func injectUDPTestDatagram(ch *channel.Endpoint, flow udpTestFlow, payload []byte) {
+	buf := make([]byte, header.IPv4MinimumSize+header.UDPMinimumSize+len(payload))
+	ip := header.IPv4(buf)
+	ip.Encode(&header.IPv4Fields{
+		TTL:         64,
+		Protocol:    uint8(udp.ProtocolNumber),
+		TotalLength: uint16(len(buf)),
+		SrcAddr:     flow.src,
+		DstAddr:     flow.dst,
+	})
+	ip.SetChecksum(^ip.CalculateChecksum())
+	udpHdr := header.UDP(buf[header.IPv4MinimumSize:])
+	udpHdr.Encode(&header.UDPFields{
+		SrcPort: flow.srcPort,
+		DstPort: flow.dstPort,
+		Length:  uint16(header.UDPMinimumSize + len(payload)),
+		// A zero UDP checksum is valid for IPv4 and keeps this fixture focused
+		// on forwarding rather than checksum generation.
+		Checksum: 0,
+	})
+	copy(udpHdr.Payload(), payload)
+	ch.InjectInbound(header.IPv4ProtocolNumber, stack.NewPacketBuffer(
+		stack.PacketBufferOptions{Payload: buffer.MakeWithData(buf)}))
+}
+
+func readUDPTestResponse(ch *channel.Endpoint, flow udpTestFlow, timeout time.Duration) ([]byte, bool) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		pkt := ch.Read()
+		if pkt == nil {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		data := pkt.ToView().AsSlice()
+		ip := header.IPv4(data)
+		if len(data) < header.IPv4MinimumSize || ip.TransportProtocol() != udp.ProtocolNumber {
+			continue
+		}
+		udpHdr := header.UDP(ip.Payload())
+		if len(udpHdr) < header.UDPMinimumSize || udpHdr.SourcePort() != flow.dstPort || udpHdr.DestinationPort() != flow.srcPort {
+			continue
+		}
+		return append([]byte(nil), udpHdr.Payload()...), true
+	}
+	return nil, false
+}
+
+func newUDPEchoTarget(t *testing.T) *net.UDPConn {
+	t.Helper()
+	target, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = target.Close() })
+	go func() {
+		buf := make([]byte, MaxDatagram)
+		for {
+			n, addr, err := target.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = target.WriteToUDP(buf[:n], addr)
+		}
+	}()
+	return target
+}
+
+func TestUDPForwarderNilAnswerCallbackDeliversResponse(t *testing.T) {
+	target := newUDPEchoTarget(t)
+	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+		return net.Dial(network, target.LocalAddr().String())
+	})
+	_, ch, flow := newUDPForwarderTestStack(t, dd, nil)
+	flow.dstPort = uint16(target.LocalAddr().(*net.UDPAddr).Port)
+
+	want := []byte("answer with nil DNS callback")
+	injectUDPTestDatagram(ch, flow, want)
+	got, ok := readUDPTestResponse(ch, flow, 5*time.Second)
+	if !ok {
+		t.Fatal("UDP echo response was not delivered with a nil answer callback")
+	}
+	if string(got) != string(want) {
+		t.Fatalf("UDP response = %q, want %q", got, want)
+	}
+}
+
+func TestUDPForwarderCreatesEndpointBeforeDialReturns(t *testing.T) {
+	// Keep both inbound injections on one P until both handlers have returned.
+	// With asynchronous creation, neither goroutine can register its endpoint
+	// between the two injections, making the lost second datagram deterministic.
+	previousProcs := runtime.GOMAXPROCS(1)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
+	target := newUDPEchoTarget(t)
+	dialStarted := make(chan struct{})
+	releaseDial := make(chan struct{})
+	extraDial := make(chan struct{}, 1)
+	var dialCalls atomic.Int32
+	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+		if dialCalls.Add(1) == 1 {
+			close(dialStarted)
+		} else {
+			extraDial <- struct{}{}
+		}
+		<-releaseDial
+		return net.Dial(network, target.LocalAddr().String())
+	})
+	_, ch, flow := newUDPForwarderTestStack(t, dd, nil)
+	flow.dstPort = uint16(target.LocalAddr().(*net.UDPAddr).Port)
+
+	injectUDPTestDatagram(ch, flow, []byte("first"))
+	// This second datagram can be queued only if CreateEndpoint and
+	// gonet.NewUDPConn completed synchronously in the first handler. If creation
+	// moves into the dialing goroutine, this packet also has no endpoint.
+	injectUDPTestDatagram(ch, flow, []byte("second"))
+	select {
+	case <-dialStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("UDP dialer was not called")
+	}
+	select {
+	case <-extraDial:
+		close(releaseDial)
+		t.Fatal("second same-flow datagram started another dial; endpoint creation did not complete before the first dial")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseDial)
+
+	for _, want := range []string{"first", "second"} {
+		got, ok := readUDPTestResponse(ch, flow, 5*time.Second)
+		if !ok {
+			t.Fatalf("datagram %q was not delivered; endpoint was not created before the dialer returned", want)
+		}
+		if string(got) != want {
+			t.Fatalf("UDP response = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestUDPForwarderDialFailureClosesEndpoint(t *testing.T) {
+	dialStarted := make(chan struct{})
+	releaseDial := make(chan struct{})
+	dialReturned := make(chan struct{})
+	dialedAgain := make(chan struct{}, 1)
+	var dialCalls atomic.Int32
+	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+		if dialCalls.Add(1) == 1 {
+			close(dialStarted)
+			<-releaseDial
+			close(dialReturned)
+		} else {
+			select {
+			case dialedAgain <- struct{}{}:
+			default:
+			}
+		}
+		return nil, errors.New("injected UDP dial failure")
+	})
+	_, ch, flow := newUDPForwarderTestStack(t, dd, nil)
+	flow.dstPort = 5353
+
+	injectUDPTestDatagram(ch, flow, []byte("first"))
+	select {
+	case <-dialStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("UDP dialer was not called")
+	}
+	close(releaseDial)
+	select {
+	case <-dialReturned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("UDP dialer did not return")
+	}
+
+	// Once the failed flow's endpoint is closed, another datagram with the same
+	// 4-tuple must reach the forwarder and start a fresh dial. If conn.Close is
+	// removed, the old registered endpoint consumes the datagram and no new dial
+	// occurs. Retry the probe to avoid racing the close after the dialer return.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		injectUDPTestDatagram(ch, flow, []byte("after failure"))
+		select {
+		case <-dialedAgain:
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	t.Fatal("same-flow datagram after dial failure did not start a fresh dial; created endpoint is still registered")
+}
+
 func TestForwarderDirectFlowUsesInjectedDirectDialer(t *testing.T) {
 	// direct router sends every flow to the direct dialer
 	r := staticRouter{direct: true}

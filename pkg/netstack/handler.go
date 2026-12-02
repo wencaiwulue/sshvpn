@@ -5,6 +5,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/hashicorp/yamux"
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
@@ -89,23 +90,46 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 	}
 }
 
-// pipe copies both directions until either side errors, then closes both.
+// pipe copies both directions, preserving TCP half-close semantics. A clean
+// EOF shuts down only the peer's write side and lets the reverse response
+// drain. Copy errors still close both sides to unblock the other goroutine.
 func pipe(a, b net.Conn) {
 	errChan := make(chan error, 2)
-	go func() {
+	copyConn := func(dst, src net.Conn) {
 		bufp := flowBufPool.Get().(*[]byte)
 		defer flowBufPool.Put(bufp)
-		_, err := io.CopyBuffer(b, a, (*bufp)[:])
+		// Hide WriterTo and ReaderFrom so TCP fast paths cannot bypass bufp and
+		// allocate their own buffers while the pooled one remains checked out.
+		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, (*bufp)[:])
+		if err == nil {
+			closeWrite(dst)
+		}
 		errChan <- err
-	}()
-	go func() {
-		bufp := flowBufPool.Get().(*[]byte)
-		defer flowBufPool.Put(bufp)
-		_, err := io.CopyBuffer(a, b, (*bufp)[:])
-		errChan <- err
-	}()
+	}
+	go copyConn(b, a)
+	go copyConn(a, b)
+	if err := <-errChan; err != nil {
+		_ = a.Close()
+		_ = b.Close()
+	}
 	<-errChan
 	_ = a.Close()
 	_ = b.Close()
-	<-errChan
+}
+
+// closeWrite propagates EOF without preventing the reverse direction from
+// reading. Both *net.TCPConn and *gonet.TCPConn implement CloseWrite.
+func closeWrite(c net.Conn) {
+	if c, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = c.CloseWrite()
+		return
+	}
+	if stream, ok := c.(*yamux.Stream); ok {
+		// yamux has no CloseWrite method, but Stream.Close is itself a
+		// half-close: it sends FIN, rejects later writes, and continues to
+		// permit reads until the peer closes its write side.
+		_ = stream.Close()
+	}
+	// Other net.Conn implementations have no portable half-close API. Leave
+	// them open until the reverse copy completes; pipe then fully closes both.
 }

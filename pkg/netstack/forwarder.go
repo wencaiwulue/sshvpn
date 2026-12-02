@@ -167,12 +167,16 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 			}
 		}
 	}()
-	bufp := flowBufPool.Get().(*[]byte)
-	defer flowBufPool.Put(bufp)
-	buf := (*bufp)[:]
+	packetConn := isPacketConn(remote)
+	var buf []byte
+	if packetConn {
+		bufp := flowBufPool.Get().(*[]byte)
+		defer flowBufPool.Put(bufp)
+		buf = (*bufp)[:]
+	}
 	for {
 		var data []byte
-		if isPacketConn(remote) {
+		if packetConn {
 			n, err := remote.Read(buf)
 			if err != nil {
 				return
@@ -185,7 +189,9 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 			}
 			data = d
 		}
-		onAnswer(data)
+		if onAnswer != nil {
+			onAnswer(data)
+		}
 		if _, err := conn.Write(data); err != nil {
 			return
 		}
