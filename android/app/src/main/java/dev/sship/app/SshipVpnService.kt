@@ -25,7 +25,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import org.json.JSONObject
 import java.io.IOException
 
@@ -232,7 +235,17 @@ class SshipVpnService : VpnService() {
             if (engine !== eng || profile != p) {
                 throw CancellationException("VPN connect cycle superseded")
             }
-            VpnController.update(VpnState.Connecting(p.name))
+            val activeProfile = trustHostKeyOnFirstUse(p, eng)
+            if (engine === eng && profile == p) {
+                // Keep reconnects in this service session pinned too; the durable
+                // store was already updated by trustHostKeyOnFirstUse.
+                profile = activeProfile
+            }
+            currentCoroutineContext().ensureActive()
+            if (engine !== eng || profile != activeProfile) {
+                throw CancellationException("VPN connect cycle superseded")
+            }
+            VpnController.update(VpnState.Connecting(activeProfile.name))
             val builder = Builder()
                 .setSession("sship")
                 .setMtu(MTU)
@@ -262,12 +275,12 @@ class SshipVpnService : VpnService() {
             // owns it on success; Kotlin retains no closeable raw-fd wrapper.
             val rawFd = fd.detachFd()
             fd = null
-            eng.start(rawFd, MTU, listenerFor(eng, p))
+            eng.start(rawFd, MTU, listenerFor(eng, activeProfile))
             currentCoroutineContext().ensureActive()
             engine = eng
-            VpnController.update(VpnState.Connected(p.name, System.currentTimeMillis()))
+            VpnController.update(VpnState.Connected(activeProfile.name, System.currentTimeMillis()))
             Mobile.addLog("app: VPN connected")
-            notify("Connected · ${p.name}")
+            notify("Connected · ${activeProfile.name}")
             return null
         } catch (ce: CancellationException) {
             cleanupFailedCycle(eng, fd)
@@ -275,6 +288,30 @@ class SshipVpnService : VpnService() {
         } catch (e: Exception) {
             cleanupFailedCycle(eng, fd)
             return e
+        }
+    }
+
+    /** Persist the first accepted key so every later connection must match it. */
+    private suspend fun trustHostKeyOnFirstUse(p: Profile, eng: Engine): Profile {
+        if (p.hostKeyPin.isNotEmpty()) return p
+        val fingerprint = eng.hostKeyFingerprint()
+        if (fingerprint.isEmpty()) {
+            throw IOException("SSH host key fingerprint unavailable after connect")
+        }
+        val pinned = p.copy(hostKeyPin = fingerprint)
+        // TOFU: trust this first accepted host key only after Prepare succeeds,
+        // then persist its SHA256 fingerprint in the profile for future dials.
+        return suspendCancellableCoroutine { continuation ->
+            ProfilesStore.update(applicationContext, pinned) { result ->
+                if (!continuation.isActive) return@update
+                result.fold(
+                    onSuccess = {
+                        Mobile.addLog("app: pinned SSH host key $fingerprint for profile ${p.name}")
+                        continuation.resume(pinned)
+                    },
+                    onFailure = { continuation.resumeWithException(it) },
+                )
+            }
         }
     }
 
@@ -319,6 +356,7 @@ class SshipVpnService : VpnService() {
         setUser(p.user)
         setPassword(p.password)
         setKeyfile(p.keyfilePath)
+        setHostKeyPin(p.hostKeyPin)
         setMode(p.mode)
         setPac(p.pac)
         setPort(p.port)
@@ -362,6 +400,7 @@ class SshipVpnService : VpnService() {
             "parse PAC ",
             "invalid mode ",
             "remote DNS is loopback-only",
+            "host key changed",
             "no such host",
             "missing port in address",
             "too many colons in address",

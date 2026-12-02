@@ -81,7 +81,7 @@ func JumpTo(ctx context.Context, bClient *gossh.Client, to SshConfig, stopChan <
 	ncc, chans, reqs, err = gossh.NewClientConn(conn, to.Addr, &gossh.ClientConfig{
 		User:            to.User,
 		Auth:            authMethod,
-		HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+		HostKeyCallback: HostKeyCallback(&to),
 		//BannerCallback:  ssh.BannerDisplayStderr(),
 		Timeout: sshDialTimeout,
 	})
@@ -128,6 +128,10 @@ func (conf SshConfig) JumpRecursion(ctx context.Context, stopChan <-chan struct{
 	// (the engine injects the protected dialer on the parent config).
 	// Dials from the bastion onwards run server-side and are unaffected.
 	sshConf.Dialer = conf.Dialer
+	// Apply the same verification policy to the first jump host as to the target.
+	sshConf.KnownHostsPath = conf.KnownHostsPath
+	sshConf.InsecureSkipHostKeyCheck = conf.InsecureSkipHostKeyCheck
+	sshConf.HostKeyCallback = conf.HostKeyCallback
 	var baseClient *gossh.Client
 	baseClient, err = DialSshRemote(ctx, sshConf, stopChan)
 	if err != nil {
@@ -203,7 +207,7 @@ func (conf SshConfig) Dial(ctx context.Context, stopChan <-chan struct{}) (clien
 	c, chans, reqs, err := gossh.NewClientConn(conn, conf.Addr, &gossh.ClientConfig{
 		User:            conf.User,
 		Auth:            authMethod,
-		HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+		HostKeyCallback: HostKeyCallback(&conf),
 		//BannerCallback:  ssh.BannerDisplayStderr(),
 		Timeout: sshDialTimeout,
 	})

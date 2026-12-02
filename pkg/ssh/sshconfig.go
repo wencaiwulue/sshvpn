@@ -58,6 +58,10 @@ func GetBastion(name string, defaultValue SshConfig) SshConfig {
 	// resolved ProxyJump chain is VPN-protected on Android (dials from the
 	// bastion onwards run server-side and are unaffected).
 	conf.Dialer = defaultValue.Dialer
+	// Host-key policy applies to every hop, not only the final target.
+	conf.KnownHostsPath = defaultValue.KnownHostsPath
+	conf.InsecureSkipHostKeyCheck = defaultValue.InsecureSkipHostKeyCheck
+	conf.HostKeyCallback = defaultValue.HostKeyCallback
 	return conf
 }
 

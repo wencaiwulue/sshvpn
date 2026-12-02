@@ -11,6 +11,7 @@ data class Profile(
     val user: String,
     val password: String = "",
     val keyfilePath: String = "", // app-private copy of an imported key
+    val hostKeyPin: String = "", // SHA256 fingerprint captured on first connect
     val mode: String = "global", // global | pac
     val pac: String = "",         // local path or https URL
     val port: Int = 56788,
@@ -18,6 +19,7 @@ data class Profile(
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("name", name); put("addr", addr); put("user", user)
         put("password", password); put("keyfile", keyfilePath)
+        put("hostKeyPin", hostKeyPin)
         put("mode", mode); put("pac", pac); put("port", port)
     }
 
@@ -27,6 +29,7 @@ data class Profile(
             addr = o.getString("addr"), user = o.getString("user"),
             password = o.optString("password", ""),
             keyfilePath = o.optString("keyfile", ""),
+            hostKeyPin = o.optString("hostKeyPin", ""),
             mode = o.optString("mode", "global"),
             pac = o.optString("pac", ""),
             port = o.optInt("port", 56788),

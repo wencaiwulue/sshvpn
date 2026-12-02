@@ -2,6 +2,8 @@ package mobile
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	log "github.com/sirupsen/logrus"
+	gossh "golang.org/x/crypto/ssh"
 
 	core "github.com/wencaiwulue/sship/pkg/engine"
 )
@@ -113,10 +116,67 @@ func TestPrepareNilConfig(t *testing.T) {
 	}
 }
 
+func TestPrepareCapturesUnpinnedHostKeyForTOFU(t *testing.T) {
+	coreEngine := &fakeCoreEngine{done: make(chan error, 1)}
+	e := NewEngine()
+	e.eng = coreEngine
+	t.Cleanup(e.Stop)
+	if _, err := e.Prepare(&MobileConfig{Addr: "test.invalid:22", User: "u", Password: "p"}, nil); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if coreEngine.config.SSH.HostKeyCallback == nil {
+		t.Fatal("Prepare did not install the mobile host-key policy")
+	}
+	key := newMobileTestPublicKey(t)
+	if err := coreEngine.config.SSH.HostKeyCallback.Callback("test.invalid:22", nil, key); err != nil {
+		t.Fatalf("unpinned callback rejected first key: %v", err)
+	}
+	if got, want := e.HostKeyFingerprint(), gossh.FingerprintSHA256(key); got != want {
+		t.Fatalf("HostKeyFingerprint() = %q, want %q", got, want)
+	}
+}
+
+func TestPrepareEnforcesPinnedHostKey(t *testing.T) {
+	pinnedKey := newMobileTestPublicKey(t)
+	pin := gossh.FingerprintSHA256(pinnedKey)
+	coreEngine := &fakeCoreEngine{done: make(chan error, 1)}
+	e := NewEngine()
+	e.eng = coreEngine
+	t.Cleanup(e.Stop)
+	if _, err := e.Prepare(&MobileConfig{Addr: "test.invalid:22", User: "u", Password: "p", HostKeyPin: pin}, nil); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	callback := coreEngine.config.SSH.HostKeyCallback.Callback
+	if err := callback("test.invalid:22", nil, pinnedKey); err != nil {
+		t.Fatalf("pinned callback rejected matching key: %v", err)
+	}
+	changedKey := newMobileTestPublicKey(t)
+	err := callback("test.invalid:22", nil, changedKey)
+	if err == nil || !strings.Contains(err.Error(), "host key changed") ||
+		!strings.Contains(err.Error(), gossh.FingerprintSHA256(changedKey)) ||
+		!strings.Contains(err.Error(), "clear the host key pin") {
+		t.Fatalf("changed-key error = %v, want fingerprints and clear-pin guidance", err)
+	}
+}
+
+func newMobileTestPublicKey(t *testing.T) gossh.PublicKey {
+	t.Helper()
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate test key: %v", err)
+	}
+	key, err := gossh.NewPublicKey(public)
+	if err != nil {
+		t.Fatalf("convert test public key: %v", err)
+	}
+	return key
+}
+
 // fakeCoreEngine isolates the mobile wrapper's cleanup decision from the real
 // network. The engine e2e suite separately proves that a rejected duplicate
 // leaves a real yamux session usable; this test proves mobile preserves it.
 type fakeCoreEngine struct {
+	config       core.Config
 	prepared     bool
 	started      bool
 	closed       bool
@@ -125,7 +185,8 @@ type fakeCoreEngine struct {
 	done         chan error
 }
 
-func (f *fakeCoreEngine) Prepare(context.Context, core.Config, core.SocketProtector) error {
+func (f *fakeCoreEngine) Prepare(_ context.Context, cfg core.Config, _ core.SocketProtector) error {
+	f.config = cfg
 	if f.prepared {
 		return f.duplicateErr
 	}

@@ -20,6 +20,9 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
+
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/wencaiwulue/sship/pkg/engine"
 	"github.com/wencaiwulue/sship/pkg/ssh"
@@ -29,13 +32,14 @@ import (
 // MobileConfig is the app-facing config (plain fields only, for gomobile).
 // Mirrors the profile fields the app stores.
 type MobileConfig struct {
-	Addr     string
-	User     string
-	Password string
-	Keyfile  string
-	Mode     string // "global" | "pac"
-	Pac      string
-	Port     int32
+	Addr       string
+	User       string
+	Password   string
+	Keyfile    string
+	HostKeyPin string // SHA256 fingerprint; empty enables first-use capture
+	Mode       string // "global" | "pac"
+	Pac        string
+	Port       int32
 	// MTU is the gVisor link MTU (0 → 1500). Set it to the same value the
 	// app gave VpnService.Builder.setMtu: frames larger than the device MTU
 	// are dropped silently by the kernel. The TUN device MTU itself is the
@@ -74,6 +78,9 @@ type coreEngine interface {
 type Engine struct {
 	eng    coreEngine
 	config engine.Config
+
+	fingerprintMu      sync.RWMutex
+	hostKeyFingerprint string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -118,6 +125,9 @@ func (e *Engine) Prepare(cfg *MobileConfig, p SocketProtector) (string, error) {
 			User:     cfg.User,
 			Password: cfg.Password,
 			Keyfile:  cfg.Keyfile,
+			HostKeyCallback: &ssh.HostKeyCallbackConfig{
+				Callback: e.hostKeyCallback(cfg.HostKeyPin),
+			},
 		},
 		Mode: cfg.Mode,
 		PAC:  cfg.Pac,
@@ -141,6 +151,30 @@ func (e *Engine) Prepare(cfg *MobileConfig, p SocketProtector) (string, error) {
 		return "", err
 	}
 	return androidDNSServers(e.eng.DnsServers())
+}
+
+// hostKeyCallback implements the app's per-profile trust-on-first-use policy.
+// An empty pin accepts and captures the first key; a configured pin accepts
+// only that exact SHA256 fingerprint.
+func (e *Engine) hostKeyCallback(pin string) gossh.HostKeyCallback {
+	return func(hostname string, _ net.Addr, key gossh.PublicKey) error {
+		fingerprint := gossh.FingerprintSHA256(key)
+		if pin != "" && fingerprint != pin {
+			return fmt.Errorf("SSH host key changed for %s: received %s, pinned %s; clear the host key pin in the profile editor to trust the new key", hostname, fingerprint, pin)
+		}
+		e.fingerprintMu.Lock()
+		e.hostKeyFingerprint = fingerprint
+		e.fingerprintMu.Unlock()
+		return nil
+	}
+}
+
+// HostKeyFingerprint returns the accepted key's SHA256 fingerprint after a
+// successful Prepare. Kotlin persists it for an initially unpinned profile.
+func (e *Engine) HostKeyFingerprint() string {
+	e.fingerprintMu.RLock()
+	defer e.fingerprintMu.RUnlock()
+	return e.hostKeyFingerprint
 }
 
 // androidDNSServers filters addresses that would resolve on the phone itself
