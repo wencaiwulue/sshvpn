@@ -85,3 +85,29 @@ func TestConcurrentDecide(t *testing.T) {
 		<-done
 	}
 }
+
+func TestBuiltInPAC(t *testing.T) {
+	p, err := Load("")
+	if err != nil {
+		t.Fatalf("built-in PAC failed to load: %v", err)
+	}
+	cases := []struct {
+		host   string
+		direct bool
+	}{
+		{"192.168.1.100", true},  // private LAN → direct
+		{"10.0.0.5", true},       // RFC1918 → direct
+		{"127.0.0.1", true},      // loopback → direct
+		{"8.8.8.8", false},       // public DNS → tunnel
+		{"www.google.com", false},// domain (not a local plain host) → tunnel
+	}
+	for _, c := range cases {
+		got, err := p.Decide(c.host)
+		if err != nil {
+			t.Fatalf("Decide(%s): %v", c.host, err)
+		}
+		if got != c.direct {
+			t.Errorf("built-in PAC Decide(%s) = %v, want %v", c.host, got, c.direct)
+		}
+	}
+}
