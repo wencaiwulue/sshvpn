@@ -26,10 +26,11 @@ A safety virtual personal network over SSH and Gvisor
 2. [配置文件](./README_ZH.md#配置文件)
 3. [功能](./README_ZH.md#功能)
 4. [以 systemd 服务运行](./README_ZH.md#以-systemd-服务运行)
-5. [安全性](./README_ZH.md#安全性)
-6. [开发与测试](./README_ZH.md#开发与测试)
-7. [架构](./README_ZH.md#架构)
-8. [Roadmap](./README_ZH.md#roadmap)
+5. [Android](./README_ZH.md#android)
+6. [安全性](./README_ZH.md#安全性)
+7. [开发与测试](./README_ZH.md#开发与测试)
+8. [架构](./README_ZH.md#架构)
+9. [Roadmap](./README_ZH.md#roadmap)
 
 ## 快速开始
 
@@ -188,8 +189,8 @@ INFO[0001] you can use VPN now~
 - macOS
 - Linux
 - Windows
-- Android（arm64 二进制；可在 [Termux](https://termux.dev) 中使用或嵌入你自己的
-  App —— 在 Android 上创建 TUN 设备需要 root，或由宿主 App 走 VpnService API）
+- Android（arm64 二进制可用于 [Termux](https://termux.dev)；sship Android
+  App 使用 VpnService，无需 root）
 
 ## 以 systemd 服务运行
 
@@ -219,6 +220,76 @@ Linux 上 client 会改写 `/etc/resolv.conf`，把 DNS 指向隧道 —— 这�
 `ProtectSystem=strict` + `ProtectHome` 加固下其余路径仍然只读。server 配置由
 `DynamicUser` 读取，因此 `/etc/sship/server.yaml` 需保持 root 所有、其他用户
 可读（`0644`）。
+
+## Android
+
+Android App 支持运行 Android 8.0（API 26）或更高版本的 arm64 设备。
+它通过 Android 的 `VpnService` API 创建 TUN 接口并接管路由，因此**无需
+root**。首次连接前 Android 会显示 VPN 授权对话框；隧道运行期间会常驻前台
+服务通知。
+
+### 安装与连接
+
+1. 从[发布页](https://github.com/wencaiwulue/sship/releases)下载
+   `sship-app_<tag>.apk`，在 Android 提示时允许浏览器或文件管理器安装未知
+   来源应用，然后安装 APK。发布页只上传已签名的 APK。
+2. 打开 **Profiles → Add profile**，以 `host:port` 格式填写 SSH 服务器地址、
+   用户名和 sship 服务器端口（默认 `56788`），并填写密码或点击
+   **Import key file** 导入私钥。导入的私钥会复制到 App 私有存储。
+3. 选择该配置，打开 **Connect** 并点击 **Connect**。在 Android 弹出的
+   **VPN 连接请求**授权对话框中确认。状态变为 Connected 后，常驻通知中可点击
+   **Disconnect** 断开连接。
+
+配置的 **pac** 模式支持导入 PAC 文件（复制到 App 私有存储）或 HTTPS URL。请使用基于 IP 的规则：
+`DIRECT` 连接绕过隧道（包括访问局域网），`PROXY` 连接经 SSH 服务器出口。
+**Logs** 标签页显示 SSH 拨号、隧道建立、转发及重连失败等引擎日志。
+每个连接周期最多尝试 **五次（含首次）**。主动发起连接时立即开始；运行中
+断线后的重试采用 1 至 16 秒的指数退避。认证失败、拒绝或撤销 VPN 授权、连接
+被拒绝，以及永久配置错误（SSH/mode/PAC/密钥设置无效、主机名无法解析、远端
+DNS 仅有环回地址）会立即停止。其他临时故障在第五次失败后显示 Failed，等待
+手动重试。
+
+SSH 密码和导入的私钥保存在 App 私有存储中，而不是硬件支持的密钥库。能够
+在已解锁或已被入侵的设备上读取这些数据的人，可以恢复凭据；这与 CLI 明文
+`0600` YAML 文件的静态凭据暴露属于同一类别，不能抵御设备失陷。整个 App 均
+禁用 Android 云备份和设备间迁移（`android:allowBackup="false"`），因此配置、
+密码、PAC 文件和私钥绝不会通过这些机制被复制。
+
+真机发布验证请按
+[Android 冒烟检查清单](docs/android-smoke-checklist.md)执行。
+
+### 构建并签名 release APK
+
+贡献者需要 Go 1.26、Java 17、Gradle 8.12，以及带 NDK 的 Android SDK。
+`go.mod` 的 tool 指令固定了 gomobile 与 gobind 版本。先将固定版本的 gobind
+放入 `PATH`，再构建 AAR 以及 debug、release APK：
+
+```shell
+mkdir -p "$(go env GOPATH)/bin"
+go build -o "$(go env GOPATH)/bin/gobind" golang.org/x/mobile/cmd/gobind
+export PATH="$(go env GOPATH)/bin:$PATH"
+make android
+```
+
+要在本地生成可安装的 release APK，请将密钥库放在
+`android/release.keystore`，并创建 `android/keystore.properties`：
+
+```properties
+storeFile=release.keystore
+storePassword=<密钥库密码>
+keyAlias=<密钥别名>
+keyPassword=<密钥密码>
+```
+
+两个签名文件均已被 gitignore。存在该配置时，`make android` 会生成已签名的
+`android/app/build/outputs/apk/release/app-release.apk`。没有该配置时，输出为
+`app-release-unsigned.apk`，它只用于构建检查，**无法安装**。
+
+CI 签名需要配置以下四个仓库 secrets：`ANDROID_KEYSTORE`（base64 编码的
+密钥库）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和
+`ANDROID_KEY_PASSWORD`。存在密钥库 secret 时，Android workflow 会签名。
+发布上传 workflow 将已签名的 APK 命名为 `sship-app_<tag>.apk`；未配置签名
+secrets 时，它会记录提示并跳过上传，不会发布无法安装的未签名产物。
 
 ## 安全性
 
@@ -260,7 +331,7 @@ TUN/路由/resolv.conf 代码路径可以在 CI 中验证，无需物理 Linux �
 
 ## Roadmap
 
-- 自传输层与 TUN 解耦后，每个 release 都提供 Android（arm64）二进制
-  （[issue #15](https://github.com/wencaiwulue/sship/issues/15)）；
-  基于 VpnService 的完整 App 是独立的未来项目。
+- 每个 release 都提供 Android（arm64）二进制和无需 root 的 VpnService App
+  （[issue #15](https://github.com/wencaiwulue/sship/issues/15)）；用法见上文
+  [Android](#android)。
 - yamux 之上的传输层进一步优化：流池化、流优先级。
