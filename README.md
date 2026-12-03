@@ -258,6 +258,12 @@ so **no root access is required**. Android displays a VPN consent dialog before
 the first connection and keeps a foreground-service notification visible while
 the tunnel is active.
 
+**Per-app VPN exclusion:** the profile editor's **Excluded apps** picker lets
+you choose installed apps whose traffic bypasses the VPN entirely (via
+`VpnService.addDisallowedApplication`). Use it for banking/payment apps like
+Alipay that detect the VPN interface and show a security warning — excluding
+them makes those apps work normally without any PAC/IP rules.
+
 **IP version per profile:** the profile editor has a stack selector — `dual`
 (default), `ipv4 only`, `ipv6 only`. If a network's IPv6 path is broken
 (e.g. dual-stack sites like Google/Bing hang while IPv4-only sites work),

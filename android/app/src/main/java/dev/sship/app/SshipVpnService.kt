@@ -301,6 +301,12 @@ class SshipVpnService : VpnService() {
                     if (effectiveStack != "ipv4") addRoute("::", 0)
                 }
                 .addDisallowedApplication(packageName)
+                .apply {
+                    // Per-app VPN bypass: excluded packages (e.g. banking apps
+                    // that refuse to work behind a VPN) route entirely outside
+                    // the tunnel — this is what makes Alipay stop warning.
+                    activeProfile.excludedApps.forEach { addDisallowedApplication(it) }
+                }
                 .setConfigureIntent(
                     PendingIntent.getActivity(
                         this, 0, Intent(this, MainActivity::class.java),

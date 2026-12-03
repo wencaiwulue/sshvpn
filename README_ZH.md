@@ -244,6 +244,11 @@ Android App 支持运行 Android 8.0（API 26）或更高版本的 arm64 设备�
 root**。首次连接前 Android 会显示 VPN 授权对话框；隧道运行期间会常驻前台
 服务通知。
 
+**按应用排除**：配置编辑器的 **Excluded apps** 选择器可以勾选已安装应用，
+被排除的应用流量完全不经过 VPN（通过 `addDisallowedApplication`）。用于支付宝等
+会检测 VPN 接口并弹出风险提示的金融类应用 —— 排除后它们恢复正常，不需要任何
+PAC/IP 规则。
+
 **每个配置的 IP 版本选择**：配置编辑器里有版本选择 —— `dual`（默认）、
 `ipv4 only`、`ipv6 only`。如果网络的 IPv6 路径有问题（例如谷歌/必应这类双栈站点
 打不开而纯 IPv4 站点正常），把该配置切到 **ipv4 only** 即可让 IPv4 走 VPN、
