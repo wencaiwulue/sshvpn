@@ -181,6 +181,12 @@ destination whether to go DIRECT (local) or PROXY (through the tunnel):
 `--pac` accepts a local file path or an http(s) URL. See
 [examples/proxy.pac](/examples/proxy.pac) for a starter file.
 
+**Built-in rules:** `--mode pac` without `--pac` uses a bundled PAC that
+bypasses local/private networks (loopback, RFC1918, link-local, CGNAT, ULA)
+and proxies everything else. The bundled rules are the MIT-licensed
+[ToyoDAdoubi/doubi](https://github.com/ToyoDAdoubi/doubi) `proxy.pac`
+(IP-range based, matching the caveat below). An explicit `--pac` always wins.
+
 **Caveat — IPs, not domains:** routing decisions see the destination *IP*
 (DNS is resolved via the tunnel), so write IP-based rules in your PAC
 (`isInNet`, ...). Domain-based rules (`shExpMatch` on `host`) only match when

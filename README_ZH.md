@@ -175,6 +175,11 @@ INFO[0001] you can use VPN now~
 `--pac` 接受本地文件路径或 http(s) URL。示例见
 [examples/proxy.pac](/examples/proxy.pac)。
 
+**内置规则：** `--mode pac` 不给 `--pac` 时使用内置 PAC —— 回环、RFC1918 私有网段、
+链路本地、CGNAT、ULA 走直连，其余走隧道。内置规则来自 MIT 许可的
+[ToyoDAdoubi/doubi](https://github.com/ToyoDAdoubi/doubi) `proxy.pac`（按 IP 网段判定，
+与下面的注意点一致）。显式 `--pac` 永远优先。
+
 **注意 —— 按 IP 而非域名：** 分流判定输入是目标 *IP*（DNS 经由隧道解析），
 因此 PAC 规则应按 IP 书写（`isInNet` 等）。域名规则（对 `host` 做
 `shExpMatch`）仅在客户端本地完成解析时才会命中。PAC 启动时加载或解析失败
