@@ -489,3 +489,50 @@ func TestNewRouterModes(t *testing.T) {
 		t.Fatal("missing PAC must fail")
 	}
 }
+
+func TestRemoteIPv6Probe(t *testing.T) {
+	originalDial, originalRemoteRun, originalOpenTunnel := dialSSHRemote, remoteRun, openTunnel
+	originalProbe := probeV6
+	t.Cleanup(func() {
+		dialSSHRemote, remoteRun, openTunnel = originalDial, originalRemoteRun, originalOpenTunnel
+		probeV6 = originalProbe
+	})
+	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
+		return &gossh.Client{Conn: &fakeSSHConn{}}, nil
+	}
+	var peers []net.Conn
+	t.Cleanup(func() {
+		for _, peer := range peers {
+			_ = peer.Close()
+		}
+	})
+	openTunnel = func(*gossh.Client, string) (*yamux.Session, error) {
+		tunnel, peer := net.Pipe()
+		peers = append(peers, peer)
+		return yamux.Client(tunnel, nil)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		probeReply string
+		want       bool
+	}{
+		{"server with working IPv6", "yes\n", true},
+		{"IPv4-only VPS", "no\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probeV6 = func(context.Context, *gossh.Client) bool { return tc.probeReply == "yes\n" }
+			remoteRun = func(_ *gossh.Client, cmd string, _ map[string]string) ([]byte, []byte, error) {
+				return []byte("nameserver 1.1.1.1\n"), nil, nil
+			}
+			e := New()
+			t.Cleanup(e.Close)
+			if err := e.Prepare(context.Background(), Config{}, nil); err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			if got := e.RemoteIPv6(); got != tc.want {
+				t.Errorf("RemoteIPv6 = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

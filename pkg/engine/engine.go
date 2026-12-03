@@ -50,6 +50,11 @@ type Engine struct {
 	router     netstack.Router
 	directDial netstack.DirectDialer
 	dnsServers []string
+	// remoteIPv6 reports whether the SSH server itself has working IPv6
+	// (a global address AND a default route). Without it, v6 flows through
+	// the tunnel can never reach their targets — dual-stack sessions fall
+	// back to IPv4-only. Valid after Prepare.
+	remoteIPv6 bool
 	stack      *stack.Stack
 	runCtx     context.Context
 	runCancel  context.CancelFunc
@@ -80,6 +85,8 @@ var (
 	dialSSHRemote = ssh.DialSshRemote
 	remoteRun     = ssh.RemoteRun
 	openTunnel    = netstack.DialTunnel
+	// probeV6 is a test seam for the IPv6 connectivity probe.
+	probeV6 = probeRemoteIPv6
 )
 
 // New returns an unconfigured engine.
@@ -130,6 +137,15 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 		return fmt.Errorf("parse remote resolv.conf: %w", err)
 	}
 
+	// Probe the server's own IPv6 capability by actually DIALING a well-known
+	// v6 target THROUGH the established SSH connection — exactly what the
+	// tunnel will ask the server to do for v6 flows. No dependency on remote
+	// tooling (no `ip`/procfs), no false negatives on minimal systems: a
+	// failed dial means the server cannot reach v6 targets, full stop.
+	// Common on IPv4-only VPSes; dual-stack sessions then fall back to
+	// IPv4-only instead of black-holing v6 flows.
+	remoteV6 := probeV6(ctx, sshClient)
+
 	// 3. router (global or PAC)
 	router, err := NewRouter(cfg.Mode, cfg.PAC)
 	if err != nil {
@@ -165,6 +181,7 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 	e.cfg = cfg
 	e.sshClient = sshClient
 	e.dnsServers = resolvConf.Servers
+	e.remoteIPv6 = remoteV6
 	e.router = router
 	e.session = session
 	e.prepared = true
@@ -175,6 +192,10 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 
 // DnsServers returns the remote resolv.conf servers, valid after Prepare.
 func (e *Engine) DnsServers() []string { return e.dnsServers }
+
+// RemoteIPv6 reports whether the SSH server has working IPv6 connectivity
+// (global address + default route), as probed during Prepare.
+func (e *Engine) RemoteIPv6() bool { return e.remoteIPv6 }
 
 // Start wires the gVisor stack onto tunConn and starts the run. It is
 // non-blocking; Done() delivers the terminal error. tunConn stays owned by

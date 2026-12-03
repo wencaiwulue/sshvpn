@@ -71,6 +71,7 @@ type EventListener interface {
 type coreEngine interface {
 	Prepare(context.Context, engine.Config, engine.SocketProtector) error
 	DnsServers() []string
+	RemoteIPv6() bool
 	Start(net.Conn) error
 	Done() <-chan error
 	Stop()
@@ -175,6 +176,11 @@ func (e *Engine) HostKeyFingerprint() string {
 	defer e.fingerprintMu.RUnlock()
 	return e.hostKeyFingerprint
 }
+
+// RemoteIPv6 reports whether the SSH server has working IPv6 connectivity
+// (probed during Prepare). Kotlin skips the v6 address/route in dual mode
+// when false; an explicit ipv6-only profile should be rejected as unworkable.
+func (e *Engine) RemoteIPv6() bool { return e.eng.RemoteIPv6() }
 
 // androidDNSServers filters addresses that would resolve on the phone itself
 // rather than on the SSH server. Keep this at the mobile boundary: the CLI's

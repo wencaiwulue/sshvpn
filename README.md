@@ -354,6 +354,16 @@ and later connections must present the same key. A changed key fails with a
 the new key. As with any TOFU system, make the first connection on a trusted
 network or verify the displayed fingerprint independently.
 
+### IPv6 capability probe (privacy note)
+
+On every connect the engine probes the server's IPv6 capability by opening a
+short TCP connection from the server to two public DNS providers
+(`[2001:4860:4860::8888]:443` Google, `[2606:4700:4700::1111]:443`
+Cloudflare) through the SSH connection. This is the standard connectivity
+check and is what makes dual-stack sessions fall back to IPv4-only when the
+server has no IPv6. It means the server's IP is visible to those two public
+services on each connect; no user traffic is sent to them.
+
 ## Development and testing
 
 ```shell
