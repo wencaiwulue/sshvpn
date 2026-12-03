@@ -275,13 +275,20 @@ class SshipVpnService : VpnService() {
                 throw CancellationException("VPN connect cycle superseded")
             }
             VpnController.update(VpnState.Connecting(activeProfile.displayName))
+            // IP-version selection (per profile): dual adds both address
+            // families and both default routes; ipv4/ipv6 installs only that
+            // family — the immediate workaround for a broken IPv6 path.
             val builder = Builder()
                 .setSession("sship")
                 .setMtu(MTU)
-                .addAddress("223.253.0.1", 32)
-                .addAddress("efff:ffff:ffff:ffff:ffff:ffff:ffff:8888", 128)
-                .addRoute("0.0.0.0", 0)
-                .addRoute("::", 0)
+                .apply {
+                    if (activeProfile.stack != "ipv6") addAddress("223.253.0.1", 32)
+                    if (activeProfile.stack != "ipv4") addAddress("efff:ffff:ffff:ffff:ffff:ffff:ffff:8888", 128)
+                }
+                .apply {
+                    if (activeProfile.stack != "ipv6") addRoute("0.0.0.0", 0)
+                    if (activeProfile.stack != "ipv4") addRoute("::", 0)
+                }
                 .addDisallowedApplication(packageName)
                 .setConfigureIntent(
                     PendingIntent.getActivity(
@@ -391,6 +398,7 @@ class SshipVpnService : VpnService() {
         setMode(p.mode)
         setPac(p.pac)
         setPort(p.port)
+        setStack(p.stack)
         // Same value the Builder got: the gVisor link MTU must match the
         // system interface MTU.
         setMTU(MTU)
