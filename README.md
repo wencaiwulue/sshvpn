@@ -65,6 +65,15 @@ The server only listens on the loopback interface (`127.0.0.1:56788` by
 default) and is reached through sshd's `direct-tcpip` forwarding, so the
 security boundary is your SSH authentication — no extra port is exposed.
 
+**Auto-install the server (CLI default).** When nothing is listening on the
+remote loopback port, the CLI silently installs and starts the server over
+SSH: it detects the remote OS/arch, downloads the release matching the client
+version, verifies the shipped checksums, installs to `~/.local/bin` (no root
+needed) and starts the server detached. Opt out with
+`--install-server=false` (YAML: `install-server: false`). The Android app
+keeps this behind a per-profile **"Auto-install server if absent"** toggle
+(off by default).
+
 ### Install client(On local computer)
 
 Download from GitHub release

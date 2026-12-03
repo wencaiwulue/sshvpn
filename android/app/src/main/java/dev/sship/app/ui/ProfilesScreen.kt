@@ -29,7 +29,9 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -294,6 +297,7 @@ fun ProfileEditor(
     var mode by rememberSaveable(initial.id) { mutableStateOf(initial.mode) }
     var pac by rememberSaveable(initial.id) { mutableStateOf(initial.pac) }
     var stack by rememberSaveable(initial.id) { mutableStateOf(initial.stack) }
+    var installServer by rememberSaveable(initial.id) { mutableStateOf(initial.installServer) }
     var port by rememberSaveable(initial.id) { mutableStateOf(initial.port.toString()) }
     val parsedPort = port.toIntOrNull()
     val portValid = parsedPort != null && parsedPort in 1..65535
@@ -307,6 +311,7 @@ fun ProfileEditor(
         mode = mode,
         pac = pac,
         stack = stack,
+        installServer = installServer,
         // An invalid port has its own field error below. Retaining the initial
         // numeric value here lets the shared contract validate all other fields.
         port = parsedPort ?: initial.port,
@@ -480,6 +485,10 @@ fun ProfileEditor(
                     FilterChip(selected = stack == "ipv4", onClick = { stack = "ipv4" }, label = { Text("ipv4 only") })
                     Spacer(Modifier.width(8.dp))
                     FilterChip(selected = stack == "ipv6", onClick = { stack = "ipv6" }, label = { Text("ipv6 only") })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-install server if absent", modifier = Modifier.weight(1f))
+                    Switch(checked = installServer, onCheckedChange = { installServer = it })
                 }
                 if (mode == "pac") {
                     OutlinedTextField(

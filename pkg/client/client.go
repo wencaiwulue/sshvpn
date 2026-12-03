@@ -32,6 +32,10 @@ func Connect(ctx context.Context, cfg *config.ClientConfig) error {
 		// pass it explicitly to keep the pre-engine value (1451) — the
 		// TUN device itself is still created at 1500 below.
 		MTU: config.DefaultMTU,
+		// --install-server: bootstrap the server on the remote host if it
+		// isn't running yet; Version selects the matching release asset.
+		InstallServer: cfg.InstallServer,
+		Version:       cfg.Version,
 	}, nil); err != nil {
 		return err
 	}

@@ -24,6 +24,7 @@ data class Profile(
     val pac: String = "",         // local path or https URL
     val port: Int = 56788,
     val stack: String = "dual", // dual | ipv4 | ipv6 — IP version on the VPN interface
+    val installServer: Boolean = false, // auto-install the server on the remote host when absent
 ) {
     // Display name is deliberately optional. Older editors could save it empty,
     // so every display surface falls back to the stable, useful SSH address.
@@ -48,7 +49,7 @@ data class Profile(
         put("password", password); put("keyfile", keyfilePath)
         put("hostKeyPin", hostKeyPin)
         put("generation", generation)
-        put("mode", mode); put("pac", pac); put("port", port); put("stack", stack)
+        put("mode", mode); put("pac", pac); put("port", port); put("stack", stack); put("installServer", installServer)
     }
 
     companion object {
@@ -83,6 +84,7 @@ data class Profile(
                 pac = o.optString("pac", ""),
                 port = port,
                 stack = o.optString("stack", "dual"),
+                installServer = o.optBoolean("installServer", false),
             )
         }
     }

@@ -23,6 +23,7 @@ import (
 
 	"github.com/wencaiwulue/sship/pkg/config"
 	"github.com/wencaiwulue/sship/pkg/netstack"
+	"github.com/wencaiwulue/sship/pkg/serverinstall"
 	"github.com/wencaiwulue/sship/pkg/ssh"
 )
 
@@ -34,6 +35,12 @@ type Config struct {
 	PAC  string // PAC path or URL when Mode == "pac"
 	Port int    // server loopback port (<= 0 → config.DefaultPort)
 	MTU  int    // gVisor link MTU (0 → 1500); the CLI passes config.DefaultMTU
+	// InstallServer bootstraps the sship server on the remote host over SSH
+	// when nothing is listening on the loopback port (--install-server).
+	InstallServer bool
+	// Version is the client version used to pick the matching server release
+	// ("latest" resolves to the newest tag). Only used with InstallServer.
+	Version string
 }
 
 // Engine drives the sship data plane. Lifecycle:
@@ -123,6 +130,14 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 	sshClient, err := dialSSHRemote(ctx, &sshCfg, nil)
 	if err != nil {
 		return classifySshError(err)
+	}
+
+	// 1b. optional server bootstrap: nothing listening yet → install + start
+	if cfg.InstallServer {
+		if err := serverinstall.Ensure(ctx, sshClient, cfg.Port, cfg.Version); err != nil {
+			_ = sshClient.Close()
+			return fmt.Errorf("install server: %w", err)
+		}
 	}
 
 	// 2. remote DNS config

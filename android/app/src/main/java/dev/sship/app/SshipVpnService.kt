@@ -410,6 +410,9 @@ class SshipVpnService : VpnService() {
         setPac(p.pac)
         setPort(p.port)
         setStack(p.stack)
+        setInstallServer(p.installServer)
+        // dev builds use "latest" → the newest release tag is resolved.
+        setVersion("latest")
         // Same value the Builder got: the gVisor link MTU must match the
         // system interface MTU.
         setMTU(MTU)

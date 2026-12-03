@@ -20,6 +20,12 @@ type ClientConfig struct {
 	ExtraCIDR []string      `yaml:"extra-cidr"`
 	Port      int           `yaml:"port"` // server loopback port
 	LogLevel  string        `yaml:"log-level"`
+	// InstallServer auto-installs and starts the server on the remote host
+	// over SSH when nothing is listening on the loopback port (opt-in).
+	InstallServer bool `yaml:"install-server"`
+	// Version is the CLI's own version, injected by the command layer to pick
+	// the matching server release for --install-server. Not a config-file key.
+	Version string `yaml:"-"`
 }
 
 func DefaultClientConfig() *ClientConfig {
@@ -28,6 +34,9 @@ func DefaultClientConfig() *ClientConfig {
 		Stack:    string(DualStack),
 		Port:     DefaultPort,
 		LogLevel: "debug",
+		// CLI silently auto-installs the server when it isn't running.
+		// Opt out with --install-server=false or install-server: false.
+		InstallServer: true,
 	}
 }
 

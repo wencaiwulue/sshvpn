@@ -44,6 +44,11 @@ type MobileConfig struct {
 	// "ipv4" or "ipv6". The VpnService.Builder applies it; the engine's
 	// gVisor stack always registers both protocols.
 	Stack string
+	// InstallServer bootstraps the server on the remote host over SSH when
+	// nothing is listening on the loopback port (profile toggle).
+	InstallServer bool
+	// Version selects the matching server release for InstallServer.
+	Version string
 	// MTU is the gVisor link MTU (0 → 1500). Set it to the same value the
 	// app gave VpnService.Builder.setMtu: frames larger than the device MTU
 	// are dropped silently by the kernel. The TUN device MTU itself is the
