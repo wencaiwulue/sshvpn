@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -50,15 +53,37 @@ fun LogsScreen() {
         }
     }
 
+    val levelNames = listOf("debug", "info", "warn", "error")
+    var minLevel by remember { mutableIntStateOf(0) }
+
+    // Filter by level: keep lines at or above the selected level. App-authored
+    // lines (no level token) are always shown. Copy/Share use the same filter.
+    fun filterLogs(raw: String): String = raw.lineSequence().filter { line ->
+        val level = line.split(' ').getOrNull(1)?.lowercase()
+        val idx = levelNames.indexOf(level ?: "")
+        idx < 0 || idx >= minLevel
+    }.joinToString("
+")
+
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row {
-            TextButton(onClick = { clipboard.setText(AnnotatedString(logs)) }) {
+            levelNames.forEachIndexed { i, name ->
+                FilterChip(
+                    selected = minLevel == i,
+                    onClick = { minLevel = i },
+                    label = { Text(name) },
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
+        }
+        Row {
+            TextButton(onClick = { clipboard.setText(AnnotatedString(filterLogs(logs))) }) {
                 Text("Copy")
             }
             TextButton(onClick = {
                 val share = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, logs)
+                    putExtra(Intent.EXTRA_TEXT, filterLogs(logs))
                 }
                 context.startActivity(Intent.createChooser(share, "Share sship logs"))
             }) {
@@ -66,7 +91,7 @@ fun LogsScreen() {
             }
         }
         Text(
-            logs,
+            filterLogs(logs),
             fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),

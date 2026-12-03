@@ -7,7 +7,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
@@ -131,6 +138,12 @@ fun ConnectScreen() {
             is VpnState.Preparing,
             is VpnState.Reconnecting -> {
                 Button(onClick = { VpnController.disconnect(context) }) {
+                    Icon(
+                        imageVector = Icons.Filled.Stop,
+                        contentDescription = "Disconnect",
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text("Disconnect")
                 }
             }
@@ -142,6 +155,12 @@ fun ConnectScreen() {
                     enabled = current != null && pendingProfile == null,
                     onClick = { current?.let(::connectWithConsent) },
                 ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Connect",
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text("Connect")
                 }
             }
