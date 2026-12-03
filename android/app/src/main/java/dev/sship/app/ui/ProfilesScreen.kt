@@ -483,15 +483,14 @@ fun ProfileEditor(
                         label = { Text("pac") },
                     )
                 }
+                Text(
+                    if (mode == "global") "All traffic goes through the SSH server"
+                    else "Each destination follows the PAC rules: DIRECT bypasses the tunnel, everything else goes through it",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 // IP-version selection: dual (default) / ipv4 / ipv6. Use
                 // ipv4 to work around a broken IPv6 path on some networks.
-                Row {
-                    FilterChip(selected = stack == "dual", onClick = { stack = "dual" }, label = { Text("dual") })
-                    Spacer(Modifier.width(8.dp))
-                    FilterChip(selected = stack == "ipv4", onClick = { stack = "ipv4" }, label = { Text("ipv4 only") })
-                    Spacer(Modifier.width(8.dp))
-                    FilterChip(selected = stack == "ipv6", onClick = { stack = "ipv6" }, label = { Text("ipv6 only") })
-                }
+                StackSelector(selected = stack, onSelect = { stack = it })
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Auto-install server if absent", modifier = Modifier.weight(1f))
                     Switch(checked = installServer, onCheckedChange = { installServer = it })
