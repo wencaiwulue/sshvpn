@@ -31,8 +31,7 @@ all: sship-all
 .PHONY: sship-all
 sship-all: sship-darwin-amd64 sship-darwin-arm64 \
 sship-windows-amd64 sship-windows-386 sship-windows-arm64 \
-sship-linux-amd64 sship-linux-386 sship-linux-arm64 \
-sship-android-arm64
+sship-linux-amd64 sship-linux-386 sship-linux-arm64
 
 .PHONY: sship
 sship:

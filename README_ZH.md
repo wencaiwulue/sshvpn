@@ -260,7 +260,6 @@ TUN/路由/resolv.conf 代码路径可以在 CI 中验证，无需物理 Linux �
 
 ## Roadmap
 
-- 自传输层与 TUN 解耦后，每个 release 都提供 Android（arm64）二进制
-  （[issue #15](https://github.com/wencaiwulue/sship/issues/15)）；
-  基于 VpnService 的完整 App 是独立的未来项目。
+- Android 支持（[issue #15](https://github.com/wencaiwulue/sship/issues/15)）——
+  传输层已与 TUN 处理解耦，移植难度下降，但尚未排期。
 - yamux 之上的传输层进一步优化：流池化、流优先级。

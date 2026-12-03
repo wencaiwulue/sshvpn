@@ -274,8 +274,8 @@ Architecture can be found [here](/docs/en/Architecture.md).
 
 ## Roadmap
 
-- Android (arm64) binaries ship with every release since the transport layer
-  is TUN-agnostic ([issue #15](https://github.com/wencaiwulue/sship/issues/15));
-  a full VpnService-based app is a separate future project.
+- Android support ([issue #15](https://github.com/wencaiwulue/sship/issues/15)) —
+  the transport layer is now decoupled from TUN handling, which lowers the
+  porting effort, but it is not scheduled yet.
 - Transport optimizations on top of yamux: stream pooling and stream
   priorities.
