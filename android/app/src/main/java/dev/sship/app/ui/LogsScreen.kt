@@ -60,7 +60,7 @@ fun LogsScreen() {
     // lines (no level token) are always shown. Copy/Share use the same filter.
     fun filterLogs(raw: String): String = raw.lineSequence().filter { line ->
         val level = line.split(' ').getOrNull(1)?.lowercase()
-        val idx = levelNames.indexOf(level ?: "")
+        val idx = levelNames.indexOf(if (level == "warning") "warn" else level)
         idx < 0 || idx >= minLevel
     }.joinToString("\n")
 
@@ -69,7 +69,13 @@ fun LogsScreen() {
             levelNames.forEachIndexed { i, name ->
                 FilterChip(
                     selected = minLevel == i,
-                    onClick = { minLevel = i },
+                    onClick = {
+                        minLevel = i
+                        // Selection controls BOTH capture (via the Go-side
+                        // logrus level) and display filtering, so picking
+                        // info actually stops debug entries being emitted.
+                        dev.sship.mobile.Mobile.setLogLevel(i)
+                    },
                     label = { Text(name) },
                     modifier = Modifier.padding(end = 4.dp),
                 )
