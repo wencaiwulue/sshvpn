@@ -123,7 +123,7 @@ func CmdClient() *cobra.Command {
 	cmd.Flags().StringVar(&stack, "stack", string(config.DualStack), "network stack: ipv4|ipv6|dual")
 	cmd.Flags().StringArrayVar(&extraCIDR, "extra-cidr", []string{}, "extra CIDRs to route via VPN, eg --extra-cidr 192.168.0.0/24")
 	cmd.Flags().IntVar(&port, "port", config.DefaultPort, "sship server port on the remote host")
-	cmd.Flags().BoolVar(&installServer, "install-server", false, "auto-install and start the sship server on the remote host if it is not running")
+	cmd.Flags().BoolVar(&installServer, "install-server", true, "auto-install and start the sship server on the remote host if it is not running (disable with --install-server=false)")
 	addSshFlags(cmd, &sshConf)
 	return cmd
 }

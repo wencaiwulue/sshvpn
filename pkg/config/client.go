@@ -34,6 +34,9 @@ func DefaultClientConfig() *ClientConfig {
 		Stack:    string(DualStack),
 		Port:     DefaultPort,
 		LogLevel: "debug",
+		// CLI silently auto-installs the server when it isn't running.
+		// Opt out with --install-server=false or install-server: false.
+		InstallServer: true,
 	}
 }
 
