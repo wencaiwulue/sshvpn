@@ -1,0 +1,12 @@
+[Unit]
+Description=SSHIP Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/sship server --config /etc/sship/server.yaml
+Restart=on-failure
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target

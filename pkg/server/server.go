@@ -2,60 +2,54 @@ package server
 
 import (
 	"context"
-	"fmt"
+	"net"
 
-	"github.com/wencaiwulue/kubevpn/v2/pkg/core"
+	log "github.com/sirupsen/logrus"
+
+	"github.com/wencaiwulue/sship/pkg/netstack"
 )
 
-func Serve(ctx context.Context, tcpPort int, udpPort int) error {
-	errChan := make(chan error, 2)
-
-	// 1) setup tcp server
-	go func() {
-		errChan <- tcpListener(ctx, tcpPort)
-	}()
-
-	// 2) setup udp server
-	go func() {
-		errChan <- udpListener(ctx, udpPort)
-	}()
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-errChan:
-		return err
-	}
-}
-
-func tcpListener(ctx context.Context, tcpPort int) error {
-	listener, err := core.GvisorTCPListener(fmt.Sprintf("0.0.0.0:%d", tcpPort))
+// Serve listens on listenAddr (loopback by default) and serves one yamux
+// session per accepted connection. Returns on listener error or ctx cancel.
+func Serve(ctx context.Context, listenAddr string) error {
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
-	for ctx.Err() == nil {
-		conn, err := listener.Accept()
+	defer ln.Close()
+	log.Infof("sship server listening on %s", listenAddr)
+
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+
+	for {
+		conn, err := ln.Accept()
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return err
 		}
-		go TCPHandler(ctx, conn)
+		go serveConn(ctx, conn)
 	}
-	return ctx.Err()
 }
 
-func udpListener(ctx context.Context, udpPort int) error {
-	listener, err := core.GvisorUDPListener(fmt.Sprintf("0.0.0.0:%d", udpPort))
+func serveConn(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+	session, err := netstack.ServeTunnel(conn)
 	if err != nil {
-		return err
+		log.Errorf("yamux session: %v", err)
+		return
 	}
-	defer listener.Close()
-	for ctx.Err() == nil {
-		conn, err := listener.Accept()
+	defer session.Close()
+	for {
+		stream, err := session.Accept()
 		if err != nil {
-			return err
+			log.Debugf("session ended: %v", err)
+			return
 		}
-		go UDPHandler(ctx, conn)
+		go netstack.HandleStream(stream)
 	}
-	return ctx.Err()
 }

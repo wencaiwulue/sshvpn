@@ -1,0 +1,113 @@
+package mode
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const pacContent = `function FindProxyForURL(url, host) {
+  if (shExpMatch(host, "*.internal.example.com")) return "DIRECT";
+  if (isInNet(host, "10.0.0.0", "255.0.0.0")) return "DIRECT";
+  return "PROXY proxy.example.com:8080; PROXY backup.example.com:8080; DIRECT";
+}
+`
+
+func writePAC(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "proxy.pac")
+	if err := os.WriteFile(p, []byte(pacContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestDecide(t *testing.T) {
+	p, err := Load(writePAC(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		host   string
+		direct bool
+	}{
+		{"gitlab.internal.example.com", true},
+		{"10.1.2.3", true},
+		{"www.google.com", false},
+	}
+	for _, c := range cases {
+		got, err := p.Decide(c.host)
+		if err != nil {
+			t.Fatalf("Decide(%s): %v", c.host, err)
+		}
+		if got != c.direct {
+			t.Errorf("Decide(%s) = %v, want %v", c.host, got, c.direct)
+		}
+	}
+}
+
+func TestMultipleProxiesTakesFirst(t *testing.T) {
+	// fallthrough case returns "PROXY a; PROXY b; DIRECT" — first entry wins → tunnel
+	p, err := Load(writePAC(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := p.Decide("example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if direct {
+		t.Error("expected tunnel (first entry is PROXY)")
+	}
+}
+
+func TestLoadMissingFileFails(t *testing.T) {
+	if _, err := Load(filepath.Join(t.TempDir(), "nope.pac")); err == nil {
+		t.Error("expected error for missing file")
+	}
+}
+
+func TestConcurrentDecide(t *testing.T) {
+	p, err := Load(writePAC(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		go func() {
+			for j := 0; j < 100; j++ {
+				_, _ = p.Decide("www.google.com")
+			}
+			done <- struct{}{}
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		<-done
+	}
+}
+
+func TestBuiltInPAC(t *testing.T) {
+	p, err := Load("")
+	if err != nil {
+		t.Fatalf("built-in PAC failed to load: %v", err)
+	}
+	cases := []struct {
+		host   string
+		direct bool
+	}{
+		{"192.168.1.100", true},  // private LAN → direct
+		{"10.0.0.5", true},       // RFC1918 → direct
+		{"127.0.0.1", true},      // loopback → direct
+		{"8.8.8.8", false},       // public DNS → tunnel
+		{"www.google.com", false},// domain (not a local plain host) → tunnel
+	}
+	for _, c := range cases {
+		got, err := p.Decide(c.host)
+		if err != nil {
+			t.Fatalf("Decide(%s): %v", c.host, err)
+		}
+		if got != c.direct {
+			t.Errorf("built-in PAC Decide(%s) = %v, want %v", c.host, got, c.direct)
+		}
+	}
+}

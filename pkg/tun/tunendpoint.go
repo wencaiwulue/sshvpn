@@ -2,12 +2,16 @@ package tun
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
 
 	"github.com/google/gopacket/layers"
 	log "github.com/sirupsen/logrus"
-	"github.com/wencaiwulue/kubevpn/v2/pkg/config"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -15,9 +19,13 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+
+	"github.com/wencaiwulue/sship/pkg/config"
 )
 
 var _ stack.LinkEndpoint = (*tunEndpoint)(nil)
+
+const packetDropLogInterval = 10 * time.Second
 
 // tunEndpoint /Users/naison/go/pkg/mod/gvisor.dev/gvisor@v0.0.0-20220422052705-39790bd3a15a/pkg/tcpip/link/tun/device.go:122
 type tunEndpoint struct {
@@ -25,7 +33,54 @@ type tunEndpoint struct {
 	tun      net.Conn
 	once     sync.Once
 	endpoint *channel.Endpoint
-	engine   config.Engine
+	// mtu is the caller-configured link MTU (engine Config.MTU / the
+	// VpnService MTU on Android), NOT a fixed constant: gVisor sizes its
+	// segments from MTU(), and frames larger than the real device MTU are
+	// dropped silently by the kernel. For tunConn this atomic is shared with
+	// the connection's write-side packet validation.
+	mtu *atomic.Uint32
+	// dead closes exactly once, when either pump goroutine exits
+	// (whatever the reason: TUN conn closed under us, a failed
+	// tun.Write, or ctx cancellation). Callers observe it to detect a
+	// dead link — the stack itself keeps running.
+	dead     chan struct{}
+	deadOnce sync.Once
+
+	// Packet-drop diagnostics are owned by the queue->tun pump goroutine.
+	// Suppressed drops are aggregated into the next warning after the interval.
+	dropLogInterval time.Duration
+	dropLogLast     time.Time
+	dropLogPending  int
+	dropLogNow      func() time.Time
+}
+
+// markDead closes the endpoint's dead channel exactly once. It is deferred
+// by both pump goroutines, so the first pump exit is observable however the
+// pumps die.
+func (e *tunEndpoint) markDead() {
+	e.deadOnce.Do(func() { close(e.dead) })
+}
+
+func isPacketWriteError(err error) bool {
+	var packetErr *packetWriteError
+	return errors.As(err, &packetErr) ||
+		errors.Is(err, io.ErrShortWrite) ||
+		errors.Is(err, syscall.EINVAL) ||
+		errors.Is(err, syscall.EMSGSIZE)
+}
+
+// logPacketDrop emits at most one warning per interval. The count includes the
+// current drop and every drop suppressed since the previous warning.
+func (e *tunEndpoint) logPacketDrop(err error) {
+	now := e.dropLogNow()
+	e.dropLogPending++
+	if !e.dropLogLast.IsZero() && now.Sub(e.dropLogLast) < e.dropLogInterval {
+		return
+	}
+	count := e.dropLogPending
+	e.dropLogPending = 0
+	e.dropLogLast = now
+	log.Warnf("[TUN] dropped %d packet(s); last write error: %v", count, err)
 }
 
 // WritePackets writes packets. Must not be called with an empty list of
@@ -37,12 +92,12 @@ func (e *tunEndpoint) WritePackets(p stack.PacketBufferList) (int, tcpip.Error) 
 	return e.endpoint.WritePackets(p)
 }
 
-// MTU is the maximum transmission unit for this endpoint. This is
-// usually dictated by the backing physical network; when such a
-// physical network doesn't exist, the limit is generally 64k, which
-// includes the maximum size of an IP packet.
+// MTU is the maximum transmission unit for this endpoint: the value the
+// caller configured (the engine's Config.MTU). It is usually dictated by the
+// backing device; when such a physical network doesn't exist, the limit is
+// generally 64k, which includes the maximum size of an IP packet.
 func (e *tunEndpoint) MTU() uint32 {
-	return uint32(config.DefaultMTU)
+	return e.mtu.Load()
 }
 
 // MaxHeaderLength returns the maximum size the data link (and
@@ -75,6 +130,7 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 	// queue --> tun
 	e.once.Do(func() {
 		go func() {
+			defer e.markDead()
 			for {
 				select {
 				case <-e.ctx.Done():
@@ -82,25 +138,50 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				default:
 				}
 				read := e.endpoint.ReadContext(e.ctx)
-				if !read.IsNil() {
-					bb := read.ToView().AsSlice()
-					_, err := e.tun.Write(bb)
-					if err != nil {
-						log.Fatalf("[TUN] Fatal: failed to write data to tun device: %v", err)
+				if read == nil {
+					// Context cancelled or the endpoint's queue was closed
+					// (stack teardown): stop the pump.
+					return
+				}
+				bb := read.ToView().AsSlice()
+				_, err := e.tun.Write(bb)
+				if err != nil {
+					if isPacketWriteError(err) {
+						// Malformed/oversized packets, short writes, and the OS's
+						// per-packet EINVAL/EMSGSIZE errors drop only this datagram.
+						// Device-closed and other connection errors remain fatal.
+						e.logPacketDrop(err)
+						continue
 					}
+					// The TUN conn can be closed under us (e.g. Android
+					// closing the VpnService fd). The data path must never
+					// take the process down (v1.1.0 spec: no process-exit
+					// logging in the data path) — log and stop the pump.
+					log.Errorf("[TUN] failed to write data to tun device: %v", err)
+					return
 				}
 			}
 		}()
 		// tun --> dispatcher
 		go func() {
+			defer e.markDead()
 			// full(all use gvisor), mix(cluster network use gvisor), raw(not use gvisor)
+			// The buffer is reused across reads: buffer.MakeWithData below copies
+			// the packet into gvisor's own storage before InjectInbound, so the
+			// read buffer is free for the next tun read.
+			buf := make([]byte, config.LPoolSize)
 			for {
-				bytes := config.LPool.Get().([]byte)[:]
-				read, err := e.tun.Read(bytes[:])
+				read, err := e.tun.Read(buf)
 				if err != nil {
 					// if context is still going
 					if e.ctx.Err() == nil {
-						log.Fatalf("[TUN]: read from tun failed: %v", err)
+						// The TUN conn was closed under us while the engine
+						// was still running (e.g. Android revoking the
+						// VpnService fd). Never fatal: log and stop the pump.
+						// The deferred markDead closes the endpoint's dead
+						// channel, and the engine selects on it in run() to
+						// report "link closed" through Done().
+						log.Errorf("[TUN]: read from tun failed: %v", err)
 					} else {
 						log.Info("tun device closed")
 					}
@@ -116,10 +197,10 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				var src, dst net.IP
 				// TUN interface with IFF_NO_PI enabled, thus
 				// we need to determine protocol from version field
-				version := bytes[0] >> 4
+				version := buf[0] >> 4
 				if version == 4 {
 					protocol = header.IPv4ProtocolNumber
-					ipHeader, err := ipv4.ParseHeader(bytes[:read])
+					ipHeader, err := ipv4.ParseHeader(buf[:read])
 					if err != nil {
 						log.Errorf("parse ipv4 header failed: %s", err.Error())
 						continue
@@ -129,7 +210,7 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 					dst = ipHeader.Dst
 				} else if version == 6 {
 					protocol = header.IPv6ProtocolNumber
-					ipHeader, err := ipv6.ParseHeader(bytes[:read])
+					ipHeader, err := ipv6.ParseHeader(buf[:read])
 					if err != nil {
 						log.Errorf("parse ipv6 header failed: %s", err.Error())
 						continue
@@ -148,10 +229,8 @@ func (e *tunEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 				if ipProtocol == int(layers.IPProtocolUDP) || ipProtocol == int(layers.IPProtocolUDPLite) || ipProtocol == int(layers.IPProtocolTCP) {
 					pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
 						ReserveHeaderBytes: 0,
-						Payload:            buffer.MakeWithData(bytes[:read]),
+						Payload:            buffer.MakeWithData(buf[:read]),
 					})
-					//defer pkt.DecRef()
-					config.LPool.Put(bytes[:])
 					e.endpoint.InjectInbound(protocol, pkt)
 					log.Debugf("[TUN-%s] IP-Protocol: %s, SRC: %s, DST: %s, Length: %d", layers.IPProtocol(ipProtocol).String(), layers.IPProtocol(ipProtocol).String(), src.String(), dst, read)
 				} else {
@@ -176,7 +255,6 @@ func (e *tunEndpoint) IsAttached() bool {
 // Wait will not block if the endpoint hasn't started any goroutines
 // yet, even if it might later.
 func (e *tunEndpoint) Wait() {
-	return
 }
 
 // ARPHardwareType returns the ARPHRD_TYPE of the link endpoint.
@@ -188,15 +266,67 @@ func (e *tunEndpoint) ARPHardwareType() header.ARPHardwareType {
 }
 
 // AddHeader adds a link layer header to the packet if required.
-func (e *tunEndpoint) AddHeader(ptr stack.PacketBufferPtr) {
-	return
+func (e *tunEndpoint) AddHeader(pkt *stack.PacketBuffer) {
 }
 
-func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) stack.LinkEndpoint {
+// ParseHeader parses the link layer header of the packet. The endpoint adds
+// no link header, so parsing always succeeds.
+func (e *tunEndpoint) ParseHeader(pkt *stack.PacketBuffer) bool {
+	return true
+}
+
+// SetMTU updates the maximum transmission unit for the endpoint and, through
+// the shared atomic, tunConn's write-side validation at the same time.
+func (e *tunEndpoint) SetMTU(mtu uint32) {
+	e.mtu.Store(mtu)
+	e.endpoint.SetMTU(mtu)
+}
+
+// SetLinkAddress updates the link address (typically a MAC) of the endpoint.
+func (e *tunEndpoint) SetLinkAddress(addr tcpip.LinkAddress) {
+	e.endpoint.SetLinkAddress(addr)
+}
+
+// Close closes the endpoint. The queue->tun pump goroutine observes the
+// closed queue (a nil read) and exits.
+func (e *tunEndpoint) Close() {
+	e.endpoint.Close()
+}
+
+// SetOnCloseAction sets the action executed before closing the endpoint. The
+// TUN device is owned by the caller, so there is nothing to destroy.
+func (e *tunEndpoint) SetOnCloseAction(func()) {
+}
+
+// NewTunEndpoint returns a gVisor link endpoint pumping packets between tun
+// and the stack, plus the endpoint's death channel. mtu is the link MTU the
+// stack will use (MTU() reports it back); pass the real device MTU — the
+// TUN conn's, not a constant. The channel closes once when either pump
+// goroutine exits — the TUN conn dying under us (e.g. Android revoking the
+// VpnService fd), a failed tun.Write, or ctx cancellation — so a caller
+// that only watches the SSH session can still observe a dead data path. The
+// pumps start in Attach; until then the channel never closes.
+func NewTunEndpoint(ctx context.Context, tun net.Conn, mtu uint32) (stack.LinkEndpoint, <-chan struct{}) {
 	addr, _ := tcpip.ParseMACAddress("02:03:03:04:05:06")
-	return &tunEndpoint{
-		ctx:      ctx,
-		tun:      tun,
-		endpoint: channel.New(1024, mtu, addr),
+	if mtu == 0 {
+		mtu = defaultTunMTU
 	}
+	mtuState := new(atomic.Uint32)
+	if conn, ok := tun.(*tunConn); ok {
+		if conn.mtuState == nil {
+			conn.mtuState = new(atomic.Uint32)
+		}
+		mtuState = conn.mtuState
+	}
+	mtuState.Store(mtu)
+	e := &tunEndpoint{
+		ctx:             ctx,
+		tun:             tun,
+		mtu:             mtuState,
+		endpoint:        channel.New(1024, mtu, addr),
+		dead:            make(chan struct{}),
+		dropLogInterval: packetDropLogInterval,
+		dropLogNow:      time.Now,
+	}
+	return e, e.dead
 }

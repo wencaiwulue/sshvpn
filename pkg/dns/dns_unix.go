@@ -3,19 +3,16 @@
 package dns
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net"
 	"os/exec"
 	"strings"
 
-	"github.com/docker/docker/libnetwork/resolvconf"
 	"github.com/miekg/dns"
-	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 
-	"github.com/wencaiwulue/tlstunnel/pkg/util"
+	"github.com/wencaiwulue/sship/pkg/util"
 )
 
 // GetDnsServers networksetup -getdnsservers Wi-Fi
@@ -42,11 +39,11 @@ func GetDnsServers(ctx context.Context, device *net.Interface) (*dns.ClientConfi
 	}
 	if len(list) == 0 {
 		var getDefaultNameServer = func() ([]string, error) {
-			get, err := resolvconf.Get()
+			content, err := ReadResolvConf()
 			if err != nil {
 				return nil, err
 			}
-			resolvConf, err := dns.ClientConfigFromReader(bytes.NewBuffer(get.Content))
+			resolvConf, err := ParseResolvConf(content)
 			if err != nil {
 				return nil, err
 			}
@@ -77,7 +74,7 @@ func SetDnsServers(ctx context.Context, config dns.ClientConfig, device *net.Int
 	split := strings.Split(str, " ")
 	output, err := exec.CommandContext(ctx, split[0], split[1:]...).Output()
 	if err != nil {
-		return errors.Wrap(err, string(output))
+		return fmt.Errorf("%s: %w", string(output), err)
 	}
 	return nil
 }

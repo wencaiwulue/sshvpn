@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       url:
-        description: 'github release url'
+        description: 'github release url (legacy; asset upload now targets the tag directly)'
         required: true
       tag:
         description: 'latest tag'
@@ -12,43 +12,150 @@ on:
 
 jobs:
   build:
-    name: Create Release
+    name: Build and upload release assets
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     strategy:
       matrix:
-        os: [ darwin, windows, linux ]
+        os: [ darwin, windows, linux, android ]
         arch: [ amd64, arm64, 386 ]
         exclude:
           - os: darwin
             arch: 386
+          # android: arm64 only — android/arm and android/386 need cgo (NDK),
+          # android/amd64 only serves emulators.
+          - os: android
+            arch: amd64
+          - os: android
+            arch: 386
     steps:
-      - name: Set up Go
-        uses: actions/setup-go@v2
-        with:
-          go-version: '1.21'
-          check-latest: true
       - name: Checkout code
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
+        with:
+          # Build the exact tagged commit (the dispatch may run from the
+          # default branch); checking out the tag ref also makes `git tag -l`
+          # in the Makefile resolve VERSION without a local re-tag hack.
+          ref: ${{ github.event.inputs.tag }}
 
-      - name: Build sshvpn
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          check-latest: true
+
+      - name: Build sship
         run: |
-          git tag ${{ github.event.inputs.tag }} || true
-          make sshvpn-${{ matrix.os }}-${{ matrix.arch }}
+          make sship-${{ matrix.os }}-${{ matrix.arch }}
           SUFFIX=""
           if [ "${{ matrix.os }}" = "windows" ]; then
             SUFFIX=".exe"
           fi
-          
-          shasum -a 256 ./bin/sshvpn${SUFFIX} | awk '{print $1}' > checksums.txt
-          zip -r sshvpn_${{ github.event.inputs.tag }}_${{ matrix.os }}_${{ matrix.arch }}.zip ./bin/sshvpn${SUFFIX} LICENSE README.md README_ZH.md checksums.txt
+
+          shasum -a 256 ./bin/sship${SUFFIX} | awk '{print $1}' > checksums.txt
+          zip -r sship_${{ github.event.inputs.tag }}_${{ matrix.os }}_${{ matrix.arch }}.zip ./bin/sship${SUFFIX} LICENSE README.md README_ZH.md checksums.txt
 
       - name: Upload Release Asset
-        uses: actions/upload-release-asset@v1
+        # gh release upload replaces the archived actions/upload-release-asset@v1
+        # (which only works with a per-asset upload_url); targeting the tag is
+        # equivalent and uses the maintained GitHub CLI shipped on the runner.
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ github.event.inputs.url }}
-          asset_path: ./sshvpn_${{ github.event.inputs.tag }}_${{ matrix.os }}_${{ matrix.arch }}.zip
-          asset_name: sshvpn_${{ github.event.inputs.tag }}_${{ matrix.os }}_${{ matrix.arch }}.zip
-          asset_content_type: application/zip
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.inputs.tag }}" \
+            sship_${{ github.event.inputs.tag }}_${{ matrix.os }}_${{ matrix.arch }}.zip \
+            --clobber
 
+  android-apk:
+    name: Build and upload Android APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK paths
+        run: |
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -1)" >> "$GITHUB_ENV"
+
+      - name: Install pinned gobind
+        run: |
+          mkdir -p "$RUNNER_TEMP/mobile-tools"
+          go build -o "$RUNNER_TEMP/mobile-tools/gobind" golang.org/x/mobile/cmd/gobind
+          echo "$RUNNER_TEMP/mobile-tools" >> "$GITHUB_PATH"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.12"
+
+      - name: Decode release keystore (optional)
+        id: keystore
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE }}
+          KS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "ANDROID_KEYSTORE is not set; the release APK will be unsigned and will not be uploaded."
+            exit 0
+          fi
+          umask 077
+          printf '%s' "$KS" | base64 --decode > android/release.keystore
+          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KS_PASSWORD" "$KS_ALIAS" "$KS_KEY_PASSWORD" > android/keystore.properties
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build release APK
+        run: |
+          mkdir -p android/app/libs
+          go tool gomobile bind -target=android/arm64 -androidapi=26 -javapkg=dev.sship -o android/app/libs/sship.aar ./pkg/mobile
+          unzip -l android/app/libs/sship.aar
+          unzip -Z1 android/app/libs/sship.aar | grep -q '^jni/arm64-v8a/.*\.so$'
+          if unzip -Z1 android/app/libs/sship.aar | grep '^jni/' | grep -v '^jni/arm64-v8a/' | grep -q .; then
+            echo "AAR contains a non-arm64 native ABI" >&2
+            exit 1
+          fi
+          gradle -p android assembleRelease \
+            -PversionNameOverride="${{ github.event.inputs.tag }}" \
+            -PversionCodeOverride="${{ github.run_number }}"
+          APK=$(find android/app/build/outputs/apk/release -name '*.apk' -print -quit)
+          AAPT=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
+          "$AAPT" dump badging "$APK" | grep -q "versionCode='${{ github.run_number }}'"
+          "$AAPT" dump badging "$APK" | grep -q "versionName='${{ github.event.inputs.tag }}'"
+
+      - name: Prepare signed release asset
+        if: steps.keystore.outputs.signed == 'true'
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk \
+            "sship-app_${{ github.event.inputs.tag }}.apk"
+
+      - name: Skip unsigned APK upload
+        if: steps.keystore.outputs.signed != 'true'
+        run: |
+          echo "::notice::ANDROID_KEYSTORE is not configured; app-release-unsigned.apk is not installable. Skipping Android release upload."
+
+      - name: Upload signed APK to release
+        if: steps.keystore.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.inputs.tag }}" \
+            "sship-app_${{ github.event.inputs.tag }}.apk" \
+            --clobber

@@ -1,0 +1,10 @@
+/bin/
+/build/
+
+# Android build outputs and local libs
+android/app/build
+android/app/libs
+
+# Local Android release signing material
+android/keystore.properties
+android/release.keystore
