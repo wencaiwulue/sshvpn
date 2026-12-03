@@ -65,6 +65,14 @@ The server only listens on the loopback interface (`127.0.0.1:56788` by
 default) and is reached through sshd's `direct-tcpip` forwarding, so the
 security boundary is your SSH authentication — no extra port is exposed.
 
+**Optional: auto-install the server.** `sship client --install-server`
+installs and starts the server on the remote host over SSH when nothing is
+listening on the loopback port. It detects the remote OS/arch, downloads the
+release matching the client version, verifies the shipped checksums, installs
+to `~/.local/bin` (no root needed) and starts the server detached. YAML key:
+`install-server: true`. Off by default; the Android app has a per-profile
+"Auto-install server if absent" toggle.
+
 ### Install client(On local computer)
 
 Download from GitHub release

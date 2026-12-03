@@ -20,6 +20,7 @@ func CmdClient() *cobra.Command {
 	var mode, stack, pacPath string
 	var extraCIDR []string
 	var port int
+	var installServer bool
 	var sshConf ssh.SshConfig
 
 	cmd := &cobra.Command{
@@ -90,6 +91,10 @@ func CmdClient() *cobra.Command {
 			if f.Changed("insecure-skip-host-key-check") {
 				cfg.SSH.InsecureSkipHostKeyCheck = sshConf.InsecureSkipHostKeyCheck
 			}
+			if cmd.Flags().Changed("install-server") {
+				cfg.InstallServer = installServer
+			}
+			cfg.Version = Version // for --install-server release asset selection
 			if err := cfg.Apply(); err != nil {
 				return err
 			}
@@ -118,6 +123,7 @@ func CmdClient() *cobra.Command {
 	cmd.Flags().StringVar(&stack, "stack", string(config.DualStack), "network stack: ipv4|ipv6|dual")
 	cmd.Flags().StringArrayVar(&extraCIDR, "extra-cidr", []string{}, "extra CIDRs to route via VPN, eg --extra-cidr 192.168.0.0/24")
 	cmd.Flags().IntVar(&port, "port", config.DefaultPort, "sship server port on the remote host")
+	cmd.Flags().BoolVar(&installServer, "install-server", false, "auto-install and start the sship server on the remote host if it is not running")
 	addSshFlags(cmd, &sshConf)
 	return cmd
 }

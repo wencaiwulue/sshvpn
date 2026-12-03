@@ -64,6 +64,12 @@ nohup sship server --config /etc/sship/server.yaml &
 server 只监听环回地址（默认 `127.0.0.1:56788`），经由 sshd 的
 `direct-tcpip` 转发访问，因此安全边界就是 SSH 认证 —— 不会额外暴露端口。
 
+**可选：自动安装服务端。** `sship client --install-server` 在远端环回端口
+没有服务监听时，通过 SSH 自动安装并启动服务端：探测远端 OS/架构、下载与客户端
+同版本的 release、校验随包 checksum、安装到 `~/.local/bin`（无需 root）并后台启动。
+YAML 键：`install-server: true`。默认关闭；Android App 里每个配置也有
+"Auto-install server if absent" 开关。
+
 ### 安装 client（在本地电脑上）
 
 从 Github 下载
