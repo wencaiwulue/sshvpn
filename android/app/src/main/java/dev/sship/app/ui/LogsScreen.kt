@@ -62,8 +62,7 @@ fun LogsScreen() {
         val level = line.split(' ').getOrNull(1)?.lowercase()
         val idx = levelNames.indexOf(level ?: "")
         idx < 0 || idx >= minLevel
-    }.joinToString("
-")
+    }.joinToString("\n")
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row {
