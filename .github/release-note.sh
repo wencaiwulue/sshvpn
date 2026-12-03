@@ -42,7 +42,8 @@ cat <<EOF
 | Windows amd64 | [sship_${RELEASE}_windows_amd64.zip](${DL_BASE}/sship_${RELEASE}_windows_amd64.zip) |
 | Windows arm64 | [sship_${RELEASE}_windows_arm64.zip](${DL_BASE}/sship_${RELEASE}_windows_arm64.zip) |
 | Windows 386 | [sship_${RELEASE}_windows_386.zip](${DL_BASE}/sship_${RELEASE}_windows_386.zip) |
-| Android (arm64) | [sship_${RELEASE}_android_arm64.zip](${DL_BASE}/sship_${RELEASE}_android_arm64.zip) |
+| Android **App** (no root, APK) | [sship-app_${RELEASE}.apk](${DL_BASE}/sship-app_${RELEASE}.apk) |
+| Android CLI (Termux, needs root) | [sship_${RELEASE}_android_arm64.zip](${DL_BASE}/sship_${RELEASE}_android_arm64.zip) |
 
 Each archive contains the binary, LICENSE, both READMEs and a SHA256
 \`checksums.txt\` — verify with \`shasum -a 256 -c checksums.txt\`.
