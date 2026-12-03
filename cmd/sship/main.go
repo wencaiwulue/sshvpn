@@ -13,7 +13,7 @@ import (
 
 func main() {
 	cmd := NewTunnelCommand()
-	logrus.SetLevel(logrus.InfoLevel) // Apply() refines per command
+	logrus.SetLevel(logrus.DebugLevel) // Apply() refines per command
 	cmd.AddCommand(
 		cmds.CmdServer(),
 		cmds.CmdClient(),

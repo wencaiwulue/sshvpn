@@ -27,7 +27,7 @@ func DefaultClientConfig() *ClientConfig {
 		Mode:     string(ProxyTypeGlobal),
 		Stack:    string(DualStack),
 		Port:     DefaultPort,
-		LogLevel: "info",
+		LogLevel: "debug",
 	}
 }
 
@@ -50,9 +50,8 @@ func (c *ClientConfig) Apply() error {
 	default:
 		return fmt.Errorf("invalid mode %q, want global or pac", c.Mode)
 	}
-	if c.Mode == string(ProxyTypePAC) && c.PAC == "" {
-		return fmt.Errorf("mode is pac but pac path is empty")
-	}
+	// mode=pac with an empty pac path uses the built-in rules (see
+	// pkg/mode/builtin.pac); an explicit path/URL overrides them.
 	switch c.Stack {
 	case string(SingleStackIPv4), string(SingleStackIPv6), string(DualStack):
 	default:

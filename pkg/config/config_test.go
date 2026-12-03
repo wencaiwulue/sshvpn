@@ -65,12 +65,13 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
-func TestValidatePacRequiresPath(t *testing.T) {
+func TestValidatePacUsesBuiltInWhenPathEmpty(t *testing.T) {
+	// mode=pac without a path falls back to the built-in rules (no error).
 	cfg := DefaultClientConfig()
 	cfg.Mode = string(ProxyTypePAC)
 	cfg.SSH.Addr = "203.0.113.10:22"
-	if err := cfg.Apply(); err == nil {
-		t.Error("pac mode without pac path must fail validation")
+	if err := cfg.Apply(); err != nil {
+		t.Errorf("pac mode without a path must use built-in rules, got: %v", err)
 	}
 	cfg.PAC = "/tmp/p.pac"
 	if err := cfg.Apply(); err != nil {

@@ -1,88 +1,58 @@
 #!/usr/bin/env bash
+# Generates a curated release page. Structure:
+#   tagline + curated notes (docs/release-notes-<tag>.md when present)
+#   + compact download table + checksums/upgrading + changelog.
+# The goal: every release answers "what changed" before "how to download".
+set -e
 
 RELEASE=${RELEASE:-$2}
 PREVIOUS_RELEASE=${PREVIOUS_RELEASE:-$1}
 
-# ref https://stackoverflow.com/questions/1441010/the-shortest-possible-output-from-git-log-containing-author-and-date
 CHANGELOG=$(git log --no-merges --date=short --pretty=format:'- %h %an %ad %s' "${PREVIOUS_RELEASE}".."${RELEASE}")
 
+# Curated release notes, if the repo carries one for this tag, form the body.
+CURATED=""
+if [ -f "docs/release-notes-${RELEASE}.md" ]; then
+  CURATED=$(cat "docs/release-notes-${RELEASE}.md")
+fi
+
 cat <<EOF
-# SSHIP release ${RELEASE}
+# SSHIP ${RELEASE}
 
-SSHIP ${RELEASE} is available now ! 🎉
+*sship: ship your traffic through any SSH server* — a safety virtual personal network over SSH and Gvisor.
 
-## Download SSHIP for your platform
+EOF
 
-**Mac** (x86-64/Intel)
+if [ -n "${CURATED}" ]; then
+  printf '%s\n\n' "${CURATED}"
+fi
 
-\`\`\`
-curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_darwin_amd64.zip && unzip -d sship sship.zip
-\`\`\`
+DL_BASE="https://github.com/wencaiwulue/sship/releases/download/${RELEASE}"
 
-**Mac** (AArch64/Apple M1 silicon)
+cat <<EOF
+## Download
 
-\`\`\`
-curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_darwin_arm64.zip && unzip -d sship sship.zip
-\`\`\`
+| Platform | Download |
+|---|---|
+| macOS (Apple silicon) | [sship_${RELEASE}_darwin_arm64.zip](${DL_BASE}/sship_${RELEASE}_darwin_arm64.zip) |
+| macOS (Intel) | [sship_${RELEASE}_darwin_amd64.zip](${DL_BASE}/sship_${RELEASE}_darwin_amd64.zip) |
+| Linux amd64 | [sship_${RELEASE}_linux_amd64.zip](${DL_BASE}/sship_${RELEASE}_linux_amd64.zip) |
+| Linux arm64 | [sship_${RELEASE}_linux_arm64.zip](${DL_BASE}/sship_${RELEASE}_linux_arm64.zip) |
+| Linux 386 | [sship_${RELEASE}_linux_386.zip](${DL_BASE}/sship_${RELEASE}_linux_386.zip) |
+| Windows amd64 | [sship_${RELEASE}_windows_amd64.zip](${DL_BASE}/sship_${RELEASE}_windows_amd64.zip) |
+| Windows arm64 | [sship_${RELEASE}_windows_arm64.zip](${DL_BASE}/sship_${RELEASE}_windows_arm64.zip) |
+| Windows 386 | [sship_${RELEASE}_windows_386.zip](${DL_BASE}/sship_${RELEASE}_windows_386.zip) |
+| Android (arm64) | [sship_${RELEASE}_android_arm64.zip](${DL_BASE}/sship_${RELEASE}_android_arm64.zip) |
 
-**Linux** (x86-64)
-
-\`\`\`
-curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_linux_amd64.zip && unzip -d sship sship.zip
-\`\`\`
-
-**Linux** (AArch64)
-
-\`\`\`
-curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_linux_arm64.zip && unzip -d sship sship.zip
-\`\`\`
-
-**Linux** (i386)
-
-\`\`\`
-curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_linux_386.zip && unzip -d sship sship.zip
-\`\`\`
-
-**Windows** (x86-64)
-
-\`\`\`
-curl -LO https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_windows_amd64.zip
-\`\`\`
-
-**Windows** (AArch64)
-
-\`\`\`
-curl -LO https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_windows_arm64.zip
-\`\`\`
-
-**Windows** (i386)
-
-\`\`\`
-curl -LO https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_windows_386.zip
-\`\`\`
-
-**Android** (arm64, for Termux or embedding; TUN requires root or a host app's VpnService)
-
-\`\`\`
-curl -Lo sship.zip https://github.com/wencaiwulue/sship/releases/download/${RELEASE}/sship_${RELEASE}_android_arm64.zip && unzip -d sship sship.zip
-\`\`\`
-
-## Checksums
-
-SHA256 checksums available for compiled binaries.
-Run \`shasum -a 256 -c checksums.txt\` to verify.
+Each archive contains the binary, LICENSE, both READMEs and a SHA256
+\`checksums.txt\` — verify with \`shasum -a 256 -c checksums.txt\`.
 
 ## Upgrading
 
-Download the new archive and replace the binary. The client and the server
-must be the same version — upgrade both ends together.
+Download the new archive above and replace the binary. The client and the
+server must be the same version — upgrade both ends together.
 
 ## Changelog
 
 ${CHANGELOG}
-
-## Detailed notes
-
-See \`docs/release-notes-${RELEASE}.md\` in the repository (when present) and
-the pull requests linked above for the full change description.
 EOF
