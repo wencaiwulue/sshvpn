@@ -1,12 +1,13 @@
 package util
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"os/exec"
 	"strings"
 
 	"github.com/libp2p/go-netroute"
-	"github.com/pkg/errors"
 )
 
 func GetDefaultDevice() (*string, error) {
@@ -81,4 +82,28 @@ func GetHardwarePort(name string) (*string, error) {
 		}
 	}
 	return nil, errors.New("not found")
+}
+
+// GetTunDevice returns the network interface that has ip assigned.
+func GetTunDevice(ip net.IP) (*net.Interface, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	for i := range ifaces {
+		addrs, err := ifaces[i].Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipnet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if ipnet.IP.Equal(ip) {
+				return &ifaces[i], nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no interface found with ip %s", ip)
 }

@@ -1,0 +1,2 @@
+listen-addr: 127.0.0.1:56788  # 只监听环回，经由 sshd 认证的转发连接可达
+log-level: info
