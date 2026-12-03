@@ -41,6 +41,18 @@ func Connect(ctx context.Context, cfg *config.ClientConfig) error {
 	defer e.Close()
 
 	// 5. TUN device with routes for extra CIDRs and remote DNS servers
+	// IPv6 capability fallback: if the server itself has no IPv6, dual-stack
+	// silently degrades to IPv4-only (instead of black-holing v6 flows), and
+	// an explicit ipv6-only request is rejected as unworkable.
+	if !e.RemoteIPv6() {
+		switch cfg.Stack {
+		case string(config.DualStack):
+			log.Warnf("server has no IPv6 connectivity; using IPv4 only")
+			cfg.Stack = string(config.SingleStackIPv4)
+		case string(config.SingleStackIPv6):
+			return fmt.Errorf("server has no IPv6 connectivity; ipv6-only mode cannot work")
+		}
+	}
 	resolvConf := dnsConfigFromEngine(e)
 	tunConf, err := buildTunConf(cfg, resolvConf)
 	if err != nil {

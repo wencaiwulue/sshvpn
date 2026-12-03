@@ -204,6 +204,7 @@ func (f *fakeCoreEngine) Prepare(_ context.Context, cfg core.Config, _ core.Sock
 	return nil
 }
 func (f *fakeCoreEngine) DnsServers() []string { return []string{"1.1.1.1"} }
+func (f *fakeCoreEngine) RemoteIPv6() bool     { return true }
 func (f *fakeCoreEngine) Start(net.Conn) error {
 	if f.closed {
 		return errors.New("Prepare must succeed before Start")
@@ -268,6 +269,8 @@ func (f *overlappingPrepareCore) Prepare(context.Context, core.Config, core.Sock
 	return errors.New("overlapping dial failed")
 }
 func (f *overlappingPrepareCore) DnsServers() []string { return []string{"1.1.1.1"} }
+
+func (f *overlappingPrepareCore) RemoteIPv6() bool { return true }
 func (f *overlappingPrepareCore) Start(net.Conn) error { return nil }
 func (f *overlappingPrepareCore) Done() <-chan error   { return f.done }
 func (f *overlappingPrepareCore) Stop()                {}

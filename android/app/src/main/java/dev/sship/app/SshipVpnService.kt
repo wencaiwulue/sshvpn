@@ -275,19 +275,30 @@ class SshipVpnService : VpnService() {
                 throw CancellationException("VPN connect cycle superseded")
             }
             VpnController.update(VpnState.Connecting(activeProfile.displayName))
-            // IP-version selection (per profile): dual adds both address
-            // families and both default routes; ipv4/ipv6 installs only that
-            // family — the immediate workaround for a broken IPv6 path.
+            // IP-version selection (per profile) + server capability fallback:
+            // a server without IPv6 (common on IPv4-only VPSes) cannot reach
+            // v6 targets at all — dual-stack silently degrades to IPv4-only
+            // instead of black-holing v6 flows; an explicit ipv6-only profile
+            // is rejected as unworkable.
+            val effectiveStack = when {
+                activeProfile.stack == "ipv6" && !eng.remoteIPv6() ->
+                    return IOException("server has no IPv6 connectivity; ipv6-only mode cannot work")
+                activeProfile.stack == "dual" && !eng.remoteIPv6() -> {
+                    dev.sship.mobile.Mobile.addLog("app: server has no IPv6 connectivity; using IPv4 only")
+                    "ipv4"
+                }
+                else -> activeProfile.stack
+            }
             val builder = Builder()
                 .setSession("sship")
                 .setMtu(MTU)
                 .apply {
-                    if (activeProfile.stack != "ipv6") addAddress("223.253.0.1", 32)
-                    if (activeProfile.stack != "ipv4") addAddress("efff:ffff:ffff:ffff:ffff:ffff:ffff:8888", 128)
+                    if (effectiveStack != "ipv6") addAddress("223.253.0.1", 32)
+                    if (effectiveStack != "ipv4") addAddress("efff:ffff:ffff:ffff:ffff:ffff:ffff:8888", 128)
                 }
                 .apply {
-                    if (activeProfile.stack != "ipv6") addRoute("0.0.0.0", 0)
-                    if (activeProfile.stack != "ipv4") addRoute("::", 0)
+                    if (effectiveStack != "ipv6") addRoute("0.0.0.0", 0)
+                    if (effectiveStack != "ipv4") addRoute("::", 0)
                 }
                 .addDisallowedApplication(packageName)
                 .setConfigureIntent(
