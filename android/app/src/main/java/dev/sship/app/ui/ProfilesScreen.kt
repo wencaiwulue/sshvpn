@@ -293,6 +293,7 @@ fun ProfileEditor(
     val hostKeyPin = if (hostKeyPinCleared) "" else initial.hostKeyPin
     var mode by rememberSaveable(initial.id) { mutableStateOf(initial.mode) }
     var pac by rememberSaveable(initial.id) { mutableStateOf(initial.pac) }
+    var stack by rememberSaveable(initial.id) { mutableStateOf(initial.stack) }
     var port by rememberSaveable(initial.id) { mutableStateOf(initial.port.toString()) }
     val parsedPort = port.toIntOrNull()
     val portValid = parsedPort != null && parsedPort in 1..65535
@@ -305,6 +306,7 @@ fun ProfileEditor(
         hostKeyPin = hostKeyPin,
         mode = mode,
         pac = pac,
+        stack = stack,
         // An invalid port has its own field error below. Retaining the initial
         // numeric value here lets the shared contract validate all other fields.
         port = parsedPort ?: initial.port,
@@ -469,6 +471,15 @@ fun ProfileEditor(
                         onClick = { mode = "pac" },
                         label = { Text("pac") },
                     )
+                }
+                // IP-version selection: dual (default) / ipv4 / ipv6. Use
+                // ipv4 to work around a broken IPv6 path on some networks.
+                Row {
+                    FilterChip(selected = stack == "dual", onClick = { stack = "dual" }, label = { Text("dual") })
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(selected = stack == "ipv4", onClick = { stack = "ipv4" }, label = { Text("ipv4 only") })
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(selected = stack == "ipv6", onClick = { stack = "ipv6" }, label = { Text("ipv6 only") })
                 }
                 if (mode == "pac") {
                     OutlinedTextField(

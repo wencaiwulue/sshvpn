@@ -237,6 +237,11 @@ Android App 支持运行 Android 8.0（API 26）或更高版本的 arm64 设备�
 root**。首次连接前 Android 会显示 VPN 授权对话框；隧道运行期间会常驻前台
 服务通知。
 
+**每个配置的 IP 版本选择**：配置编辑器里有版本选择 —— `dual`（默认）、
+`ipv4 only`、`ipv6 only`。如果网络的 IPv6 路径有问题（例如谷歌/必应这类双栈站点
+打不开而纯 IPv4 站点正常），把该配置切到 **ipv4 only** 即可让 IPv4 走 VPN、
+其余流量不受影响。
+
 ### 安装与连接
 
 1. 从[发布页](https://github.com/wencaiwulue/sship/releases)下载
