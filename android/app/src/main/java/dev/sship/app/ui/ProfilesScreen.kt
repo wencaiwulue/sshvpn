@@ -298,6 +298,10 @@ fun ProfileEditor(
     var pac by rememberSaveable(initial.id) { mutableStateOf(initial.pac) }
     var stack by rememberSaveable(initial.id) { mutableStateOf(initial.stack) }
     var installServer by rememberSaveable(initial.id) { mutableStateOf(initial.installServer) }
+    var excludedApps by rememberSaveable(initial.id) {
+        mutableStateOf(initial.excludedApps.joinToString(","))
+    }
+    var showAppPicker by remember { mutableStateOf(false) }
     var port by rememberSaveable(initial.id) { mutableStateOf(initial.port.toString()) }
     val parsedPort = port.toIntOrNull()
     val portValid = parsedPort != null && parsedPort in 1..65535
@@ -312,6 +316,8 @@ fun ProfileEditor(
         pac = pac,
         stack = stack,
         installServer = installServer,
+        excludedApps = if (excludedApps.isBlank()) emptyList()
+        else excludedApps.split(','),
         // An invalid port has its own field error below. Retaining the initial
         // numeric value here lets the shared contract validate all other fields.
         port = parsedPort ?: initial.port,
@@ -489,6 +495,17 @@ fun ProfileEditor(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Auto-install server if absent", modifier = Modifier.weight(1f))
                     Switch(checked = installServer, onCheckedChange = { installServer = it })
+                }
+                TextButton(onClick = { showAppPicker = !showAppPicker }) {
+                    val n = if (excludedApps.isBlank()) 0 else excludedApps.split(',').size
+                    Text("Excluded apps ($n)")
+                }
+                if (showAppPicker) {
+                    AppPicker(
+                        initiallySelected = if (excludedApps.isBlank()) emptySet()
+                        else excludedApps.split(',').toSet(),
+                        onChange = { selected -> excludedApps = selected.joinToString(",") },
+                    )
                 }
                 if (mode == "pac") {
                     OutlinedTextField(
