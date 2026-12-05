@@ -48,7 +48,7 @@ func newSilentUDPTarget(t *testing.T) (*net.UDPConn, <-chan []byte) {
 }
 
 func dialCapturedUDP(target *net.UDPConn, conns chan<- *net.UDPConn) DirectDialer {
-	return func(_, _ string) (net.Conn, error) {
+	return func(_ context.Context, _, _ string) (net.Conn, error) {
 		conn, err := net.DialUDP("udp4", nil, target.LocalAddr().(*net.UDPAddr))
 		if err == nil {
 			conns <- conn

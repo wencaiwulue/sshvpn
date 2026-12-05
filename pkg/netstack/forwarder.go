@@ -62,7 +62,7 @@ var flowBufPool = sync.Pool{New: func() any {
 
 // Router decides per flow whether to dial directly or via the tunnel.
 type Router interface {
-	Route(target string) (direct bool, err error)
+	Route(ctx context.Context, target string) (direct bool, err error)
 }
 
 // TunnelDialer returns a fresh tunnel stream (yamux stream) ready for
@@ -77,12 +77,13 @@ type TunnelDialer func(ctx context.Context) (net.Conn, error)
 // path (serveUDPConn) uses the type to pick native, unframed datagram
 // semantics — a wrapped conn would silently get the tunnel's length-prefix
 // stream framing instead.
-type DirectDialer func(network, addr string) (net.Conn, error)
+type DirectDialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // defaultDirectDial is the DirectDialer used when dd is nil: today's
 // net.DialTimeout behavior.
-func defaultDirectDial(network, addr string) (net.Conn, error) {
-	return net.DialTimeout(network, addr, dialTimeout)
+func defaultDirectDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: dialTimeout}
+	return d.DialContext(ctx, network, addr)
 }
 
 // TCPForwarder returns the gVisor TCP transport handler for stack s. A nil
@@ -154,7 +155,7 @@ func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onA
 // the tunnel (writing the stream header). A nil dd falls back to
 // defaultDirectDial.
 func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, dd DirectDialer, proto byte, id stack.TransportEndpointID) (net.Conn, error) {
-	direct, err := r.Route(Target(id))
+	direct, err := r.Route(ctx, Target(id))
 	if err != nil {
 		log.Warnf("route %s: %v, tunneling", Target(id), err)
 		direct = false
@@ -163,7 +164,7 @@ func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, d
 		if dd == nil {
 			dd = defaultDirectDial
 		}
-		return dd(network, Target(id))
+		return dd(ctx, network, Target(id))
 	}
 	remote, err := d(ctx)
 	if err != nil {

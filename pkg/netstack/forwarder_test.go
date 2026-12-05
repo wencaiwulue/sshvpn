@@ -127,7 +127,7 @@ func testEndpointID() stack.TransportEndpointID {
 // never erroring.
 type staticRouter struct{ direct bool }
 
-func (r staticRouter) Route(string) (bool, error) { return r.direct, nil }
+func (r staticRouter) Route(context.Context, string) (bool, error) { return r.direct, nil }
 
 func TestDialRemotePassesContextToTunnelDialer(t *testing.T) {
 	type contextKey struct{}
@@ -260,7 +260,7 @@ func newUDPEchoTarget(t *testing.T) *net.UDPConn {
 
 func TestUDPForwarderNilAnswerCallbackDeliversResponse(t *testing.T) {
 	target := newUDPEchoTarget(t)
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return net.Dial(network, target.LocalAddr().String())
 	})
 	_, ch, flow := newUDPForwarderTestStack(t, dd, nil)
@@ -288,7 +288,7 @@ func TestUDPForwarderCreatesEndpointBeforeDialReturns(t *testing.T) {
 	releaseDial := make(chan struct{})
 	extraDial := make(chan struct{}, 1)
 	var dialCalls atomic.Int32
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if dialCalls.Add(1) == 1 {
 			close(dialStarted)
 		} else {
@@ -335,7 +335,7 @@ func TestUDPForwarderDialFailureClosesEndpoint(t *testing.T) {
 	dialReturned := make(chan struct{})
 	dialedAgain := make(chan struct{}, 1)
 	var dialCalls atomic.Int32
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if dialCalls.Add(1) == 1 {
 			close(dialStarted)
 			<-releaseDial
@@ -384,7 +384,7 @@ func TestForwarderDirectFlowUsesInjectedDirectDialer(t *testing.T) {
 	// direct router sends every flow to the direct dialer
 	r := staticRouter{direct: true}
 	var dialed []string
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialed = append(dialed, network+"|"+addr)
 		return nil, errors.New("no dial")
 	})
@@ -455,7 +455,7 @@ func TestTCPForwarderFlowThreadsDirectDialerThroughStack(t *testing.T) {
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
 
 	called := make(chan string, 1)
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		select {
 		case called <- network + "|" + addr:
 		default:

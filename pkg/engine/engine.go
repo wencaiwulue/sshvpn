@@ -162,7 +162,7 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 	remoteV6 := probeV6(ctx, sshClient)
 
 	// 3. router (global or PAC)
-	router, err := NewRouter(cfg.Mode, cfg.PAC)
+	router, err := NewRouter(ctx, cfg.Mode, cfg.PAC)
 	if err != nil {
 		_ = sshClient.Close()
 		return err
@@ -369,8 +369,8 @@ func protectedDirectDialer(p SocketProtector) netstack.DirectDialer {
 		return nil
 	}
 	d := NewProtectedDialer(p)
-	return func(network, addr string) (net.Conn, error) {
-		return d.Dial(network, addr)
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, network, addr)
 	}
 }
 

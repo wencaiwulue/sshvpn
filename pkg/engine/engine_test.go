@@ -246,7 +246,7 @@ func TestEngineDirectDialReturnsNativeUDPConn(t *testing.T) {
 	defer target.Close()
 
 	dd := protectedDirectDialer(&nopProtector{})
-	conn, err := dd("udp", target.LocalAddr().String())
+	conn, err := dd(context.Background(), "udp", target.LocalAddr().String())
 	if err != nil {
 		t.Fatalf("direct udp dial: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestEngineDirectDialReturnsNativeUDPConn(t *testing.T) {
 			c.Close()
 		}
 	}()
-	tcp, err := dd("tcp", ln.Addr().String())
+	tcp, err := dd(context.Background(), "tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatalf("direct tcp dial: %v", err)
 	}
@@ -455,14 +455,14 @@ func TestEngineMTUZeroDefaultsTo1500(t *testing.T) {
 // default/global tunnels everything, pac consults the PAC file, and a bad
 // PAC path fails (Prepare surfaces the error before any TUN work).
 func TestNewRouterModes(t *testing.T) {
-	r, err := NewRouter("", "")
+	r, err := NewRouter(context.Background(), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if direct, err := r.Route("1.2.3.4:80"); direct || err != nil {
+	if direct, err := r.Route(context.Background(), "1.2.3.4:80"); direct || err != nil {
 		t.Fatalf("global router must tunnel, got direct=%v err=%v", direct, err)
 	}
-	if direct, err := r.Route("example.com:443"); direct || err != nil {
+	if direct, err := r.Route(context.Background(), "example.com:443"); direct || err != nil {
 		t.Fatalf("global router must tunnel, got direct=%v err=%v", direct, err)
 	}
 
@@ -474,18 +474,18 @@ func TestNewRouterModes(t *testing.T) {
 	if err := os.WriteFile(pac, []byte(pacContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	pr, err := NewRouter("pac", pac)
+	pr, err := NewRouter(context.Background(), "pac", pac)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if direct, err := pr.Route("gitlab.internal.example.com:80"); !direct || err != nil {
+	if direct, err := pr.Route(context.Background(), "gitlab.internal.example.com:80"); !direct || err != nil {
 		t.Fatalf("PAC DIRECT must dial direct, got direct=%v err=%v", direct, err)
 	}
-	if direct, err := pr.Route("www.google.com:80"); direct || err != nil {
+	if direct, err := pr.Route(context.Background(), "www.google.com:80"); direct || err != nil {
 		t.Fatalf("PAC PROXY must tunnel, got direct=%v err=%v", direct, err)
 	}
 
-	if _, err := NewRouter("pac", filepath.Join(t.TempDir(), "missing.pac")); err == nil {
+	if _, err := NewRouter(context.Background(), "pac", filepath.Join(t.TempDir(), "missing.pac")); err == nil {
 		t.Fatal("missing PAC must fail")
 	}
 }
