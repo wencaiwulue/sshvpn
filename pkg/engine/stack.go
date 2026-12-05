@@ -19,17 +19,20 @@ import (
 	"github.com/wencaiwulue/sship/pkg/tun"
 )
 
+var newStackRuntime = newStack
+
 // newStack creates the gVisor network stack attached to tunConn via a TUN
-// link endpoint. It also returns the link's death channel: it closes when
-// either TUN pump exits, so run() can report a dead link (the SSH session
-// alone never notices it). Transport handlers are NOT wired here; the
-// caller registers netstack.TCPForwarder/UDPForwarder via
-// SetTransportProtocolHandler after the stack exists. ctx is the run
-// context: the link endpoint's pump goroutines watch it to exit when the
-// engine stops.
-func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stack.Stack, <-chan struct{}, error) {
-	endpoint, linkDead := tun.NewTunEndpoint(ctx, tunConn, mtu)
-	s := stack.New(stack.Options{
+// link endpoint. Every failure returns the non-nil partial runtime after its
+// idempotent close; the caller owns closing TUN before calling wait.
+func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stackRuntime, error) {
+	runtime := &stackRuntime{}
+	runtime.link, runtime.linkDead = tun.NewTunEndpoint(ctx, tunConn, mtu)
+	fail := func(err error) (*stackRuntime, error) {
+		runtime.close()
+		return runtime, err
+	}
+
+	runtime.stack = stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
 			ipv4.NewProtocol,
 			ipv6.NewProtocol,
@@ -43,70 +46,64 @@ func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stack.Stack, 
 		Clock:                    tcpip.NewStdClock(),
 		AllowPacketEndpointWrite: true,
 		HandleLocal:              false,
-		// Enable raw sockets for users with sufficient
-		// privileges.
-		RawFactory: raw.EndpointFactory{},
+		RawFactory:               raw.EndpointFactory{},
 	})
 
-	s.SetRouteTable([]tcpip.Route{
-		{
-			Destination: header.IPv4EmptySubnet,
-			NIC:         1,
-		},
-		{
-			Destination: header.IPv6EmptySubnet,
-			NIC:         1,
-		},
+	runtime.stack.SetRouteTable([]tcpip.Route{
+		{Destination: header.IPv4EmptySubnet, NIC: 1},
+		{Destination: header.IPv6EmptySubnet, NIC: 1},
 	})
 
-	s.CreateNICWithOptions(1, packetsocket.New(endpoint), stack.NICOptions{
+	if nicErr := runtime.stack.CreateNICWithOptions(1, packetsocket.New(runtime.link), stack.NICOptions{
 		Disabled: false,
 		Context:  ctx,
-	})
-	s.SetPromiscuousMode(1, true)
-	s.SetSpoofing(1, true)
+	}); nicErr != nil {
+		return fail(fmt.Errorf("create NIC 1: %v", nicErr))
+	}
+	runtime.stack.SetPromiscuousMode(1, true)
+	runtime.stack.SetSpoofing(1, true)
 
 	// Enable SACK Recovery.
 	{
 		opt := tcpip.TCPSACKEnabled(true)
-		if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &opt); err != nil {
-			return nil, nil, fmt.Errorf("SetTransportProtocolOption(%d, &%T(%t)): %s", tcp.ProtocolNumber, opt, opt, err)
+		if err := runtime.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &opt); err != nil {
+			return fail(fmt.Errorf("SetTransportProtocolOption(%d, &%T(%t)): %v", tcp.ProtocolNumber, opt, opt, err))
 		}
 	}
 
 	// Set default TTLs as required by socket/netstack.
 	{
 		opt := tcpip.DefaultTTLOption(64)
-		if err := s.SetNetworkProtocolOption(ipv4.ProtocolNumber, &opt); err != nil {
-			return nil, nil, fmt.Errorf("SetNetworkProtocolOption(%d, &%T(%d)): %s", ipv4.ProtocolNumber, opt, opt, err)
+		if err := runtime.stack.SetNetworkProtocolOption(ipv4.ProtocolNumber, &opt); err != nil {
+			return fail(fmt.Errorf("SetNetworkProtocolOption(%d, &%T(%d)): %v", ipv4.ProtocolNumber, opt, opt, err))
 		}
-		if err := s.SetNetworkProtocolOption(ipv6.ProtocolNumber, &opt); err != nil {
-			return nil, nil, fmt.Errorf("SetNetworkProtocolOption(%d, &%T(%d)): %s", ipv6.ProtocolNumber, opt, opt, err)
+		if err := runtime.stack.SetNetworkProtocolOption(ipv6.ProtocolNumber, &opt); err != nil {
+			return fail(fmt.Errorf("SetNetworkProtocolOption(%d, &%T(%d)): %v", ipv6.ProtocolNumber, opt, opt, err))
 		}
 	}
 
 	// Enable Receive Buffer Auto-Tuning.
 	{
 		opt := tcpip.TCPModerateReceiveBufferOption(true)
-		if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &opt); err != nil {
-			return nil, nil, fmt.Errorf("SetTransportProtocolOption(%d, &%T(%t)): %s", tcp.ProtocolNumber, opt, opt, err)
+		if err := runtime.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &opt); err != nil {
+			return fail(fmt.Errorf("SetTransportProtocolOption(%d, &%T(%t)): %v", tcp.ProtocolNumber, opt, opt, err))
 		}
 	}
 
 	{
-		if err := s.SetForwardingDefaultAndAllNICs(ipv4.ProtocolNumber, true); err != nil {
-			return nil, nil, fmt.Errorf("set ipv4 forwarding: %s", err)
+		if err := runtime.stack.SetForwardingDefaultAndAllNICs(ipv4.ProtocolNumber, true); err != nil {
+			return fail(fmt.Errorf("set ipv4 forwarding: %v", err))
 		}
-		if err := s.SetForwardingDefaultAndAllNICs(ipv6.ProtocolNumber, true); err != nil {
-			return nil, nil, fmt.Errorf("set ipv6 forwarding: %s", err)
+		if err := runtime.stack.SetForwardingDefaultAndAllNICs(ipv6.ProtocolNumber, true); err != nil {
+			return fail(fmt.Errorf("set ipv6 forwarding: %v", err))
 		}
 	}
 
 	{
 		option := tcpip.TCPModerateReceiveBufferOption(true)
-		if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &option); err != nil {
-			return nil, nil, fmt.Errorf("set TCP moderate receive buffer: %s", err)
+		if err := runtime.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &option); err != nil {
+			return fail(fmt.Errorf("set TCP moderate receive buffer: %v", err))
 		}
 	}
-	return s, linkDead, nil
+	return runtime, nil
 }

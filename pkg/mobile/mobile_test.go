@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -46,15 +47,15 @@ func itoa(n int) string {
 
 func TestEngineStartRejectsBadFD(t *testing.T) {
 	e := NewEngine()
+	t.Cleanup(func() { _ = e.Stop() })
 	l := &noopListener{}
 	if err := e.Start(-1, 1500, l); err == nil {
 		t.Fatal("expected error for fd -1")
 	}
 }
 
-// Engine.Start must close a successfully wrapped fd exactly once when engine
-// startup fails. The seam avoids requiring /dev/net/tun on the test host; the
-// real net.Pipe conn verifies that Close is executed, not merely requested.
+// Engine.Start transfers a successfully wrapped fd to core exactly once,
+// including when core startup fails. The mobile wrapper must not close it too.
 func TestEngineStartFailureClosesConnExactlyOnce(t *testing.T) {
 	original := newFileConn
 	defer func() { newFileConn = original }()
@@ -88,8 +89,6 @@ func (c *closeCountingConn) Close() error {
 	return c.Conn.Close()
 }
 
-// TestPrepareNilConfig: the pointer parameter is reachable from Java as a
-// null reference — it must fail cleanly, not panic (and must not dial).
 func TestAndroidDNSServers(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -121,16 +120,17 @@ func TestAndroidDNSServers(t *testing.T) {
 
 func TestPrepareNilConfig(t *testing.T) {
 	e := NewEngine()
+	t.Cleanup(func() { _ = e.Stop() })
 	if _, err := e.Prepare(nil, nil); err == nil {
 		t.Fatal("expected error for nil config")
 	}
 }
 
 func TestPrepareCapturesUnpinnedHostKeyForTOFU(t *testing.T) {
-	coreEngine := &fakeCoreEngine{done: make(chan error, 1)}
+	coreEngine := &fakeCoreEngine{done: make(chan struct{})}
 	e := NewEngine()
 	e.eng = coreEngine
-	t.Cleanup(e.Stop)
+	t.Cleanup(func() { _ = e.Stop() })
 	if _, err := e.Prepare(&MobileConfig{Addr: "test.invalid:22", User: "u", Password: "p"}, nil); err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
@@ -144,15 +144,18 @@ func TestPrepareCapturesUnpinnedHostKeyForTOFU(t *testing.T) {
 	if got, want := e.HostKeyFingerprint(), gossh.FingerprintSHA256(key); got != want {
 		t.Fatalf("HostKeyFingerprint() = %q, want %q", got, want)
 	}
+	if !e.RemoteIPv6() {
+		t.Fatal("RemoteIPv6 did not preserve Prepare's Info snapshot")
+	}
 }
 
 func TestPrepareEnforcesPinnedHostKey(t *testing.T) {
 	pinnedKey := newMobileTestPublicKey(t)
 	pin := gossh.FingerprintSHA256(pinnedKey)
-	coreEngine := &fakeCoreEngine{done: make(chan error, 1)}
+	coreEngine := &fakeCoreEngine{done: make(chan struct{})}
 	e := NewEngine()
 	e.eng = coreEngine
-	t.Cleanup(e.Stop)
+	t.Cleanup(func() { _ = e.Stop() })
 	if _, err := e.Prepare(&MobileConfig{Addr: "test.invalid:22", User: "u", Password: "p", HostKeyPin: pin}, nil); err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
@@ -182,9 +185,8 @@ func newMobileTestPublicKey(t *testing.T) gossh.PublicKey {
 	return key
 }
 
-// fakeCoreEngine isolates the mobile wrapper's cleanup decision from the real
-// network. The engine e2e suite separately proves that a rejected duplicate
-// leaves a real yamux session usable; this test proves mobile preserves it.
+// fakeCoreEngine isolates the mobile wrapper's lifecycle decisions from the
+// real network.
 type fakeCoreEngine struct {
 	config       core.Config
 	prepared     bool
@@ -192,31 +194,40 @@ type fakeCoreEngine struct {
 	closed       bool
 	closeCalls   int
 	duplicateErr error
-	done         chan error
+	done         chan struct{}
+	closeOnce    sync.Once
+	waitErr      error
 }
 
-func (f *fakeCoreEngine) Prepare(_ context.Context, cfg core.Config, _ core.SocketProtector) error {
+func (f *fakeCoreEngine) Prepare(_ context.Context, cfg core.Config, _ core.SocketProtector) (core.Info, error) {
 	f.config = cfg
 	if f.prepared {
-		return f.duplicateErr
+		return core.Info{}, f.duplicateErr
 	}
 	f.prepared = true
-	return nil
+	return core.Info{DNSServers: []string{"1.1.1.1"}, RemoteIPv6: true}, nil
 }
-func (f *fakeCoreEngine) DnsServers() []string { return []string{"1.1.1.1"} }
-func (f *fakeCoreEngine) RemoteIPv6() bool     { return true }
-func (f *fakeCoreEngine) Start(net.Conn) error {
+
+func (f *fakeCoreEngine) Start(core.Runtime) error {
 	if f.closed {
 		return errors.New("Prepare must succeed before Start")
 	}
 	f.started = true
 	return nil
 }
-func (f *fakeCoreEngine) Done() <-chan error { return f.done }
-func (f *fakeCoreEngine) Stop()              {}
-func (f *fakeCoreEngine) Close() {
-	f.closed = true
-	f.closeCalls++
+
+func (f *fakeCoreEngine) Done() <-chan struct{} { return f.done }
+func (f *fakeCoreEngine) Wait() error {
+	<-f.done
+	return f.waitErr
+}
+func (f *fakeCoreEngine) Close() error {
+	f.closeOnce.Do(func() {
+		f.closed = true
+		f.closeCalls++
+		close(f.done)
+	})
+	return nil
 }
 
 func TestDuplicatePrepareKeepsOriginalSessionUsable(t *testing.T) {
@@ -228,11 +239,11 @@ func TestDuplicatePrepareKeepsOriginalSessionUsable(t *testing.T) {
 
 	coreEngine := &fakeCoreEngine{
 		duplicateErr: core.ErrAlreadyPrepared,
-		done:         make(chan error, 1),
+		done:         make(chan struct{}),
 	}
 	e := NewEngine()
 	e.eng = coreEngine
-	t.Cleanup(e.Stop)
+	t.Cleanup(func() { _ = e.Stop() })
 	cfg := &MobileConfig{Addr: "test.invalid:22", User: "u", Password: "p"}
 	if dns, err := e.Prepare(cfg, nil); err != nil || dns != "1.1.1.1" {
 		t.Fatalf("first Prepare = %q, %v; want a usable prepared session", dns, err)
@@ -249,7 +260,6 @@ func TestDuplicatePrepareKeepsOriginalSessionUsable(t *testing.T) {
 	if !coreEngine.started {
 		t.Fatal("original session was not usable after duplicate Prepare")
 	}
-	coreEngine.done <- context.Canceled
 }
 
 type overlappingPrepareCore struct {
@@ -257,34 +267,42 @@ type overlappingPrepareCore struct {
 	releaseFirst chan struct{}
 	calls        atomic.Int32
 	closeCalls   atomic.Int32
-	done         chan error
+	done         chan struct{}
+	closeOnce    sync.Once
 }
 
-func (f *overlappingPrepareCore) Prepare(context.Context, core.Config, core.SocketProtector) error {
+func (f *overlappingPrepareCore) Prepare(context.Context, core.Config, core.SocketProtector) (core.Info, error) {
 	if f.calls.Add(1) == 1 {
 		close(f.firstStarted)
 		<-f.releaseFirst
-		return nil
+		return core.Info{DNSServers: []string{"1.1.1.1"}, RemoteIPv6: true}, nil
 	}
-	return errors.New("overlapping dial failed")
+	return core.Info{}, errors.New("overlapping dial failed")
 }
-func (f *overlappingPrepareCore) DnsServers() []string { return []string{"1.1.1.1"} }
 
-func (f *overlappingPrepareCore) RemoteIPv6() bool { return true }
-func (f *overlappingPrepareCore) Start(net.Conn) error { return nil }
-func (f *overlappingPrepareCore) Done() <-chan error   { return f.done }
-func (f *overlappingPrepareCore) Stop()                {}
-func (f *overlappingPrepareCore) Close()               { f.closeCalls.Add(1) }
+func (f *overlappingPrepareCore) Start(core.Runtime) error { return nil }
+func (f *overlappingPrepareCore) Done() <-chan struct{}    { return f.done }
+func (f *overlappingPrepareCore) Wait() error {
+	<-f.done
+	return nil
+}
+func (f *overlappingPrepareCore) Close() error {
+	f.closeOnce.Do(func() {
+		f.closeCalls.Add(1)
+		close(f.done)
+	})
+	return nil
+}
 
 func TestOverlappingPrepareFailureDoesNotCloseSuccessfulSession(t *testing.T) {
 	coreEngine := &overlappingPrepareCore{
 		firstStarted: make(chan struct{}),
 		releaseFirst: make(chan struct{}),
-		done:         make(chan error, 1),
+		done:         make(chan struct{}),
 	}
 	e := NewEngine()
 	e.eng = coreEngine
-	t.Cleanup(e.Stop)
+	t.Cleanup(func() { _ = e.Stop() })
 	cfg := &MobileConfig{Addr: "test.invalid:22", User: "u", Password: "p"}
 
 	firstResult := make(chan error, 1)
@@ -305,13 +323,14 @@ func TestOverlappingPrepareFailureDoesNotCloseSuccessfulSession(t *testing.T) {
 	}
 }
 
-// TestStopBeforeStart covers the Stop/Close composition: Stop on an engine
-// that was only Prepared (or not even) must not panic and must leave the
-// engine reusable-free (engine.Close is the abandoned-Prepare cleanup).
 func TestStopBeforeStart(t *testing.T) {
 	e := NewEngine()
-	e.Stop() // never Prepared, never Started — must be a safe no-op
-	e.Stop()
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestInstallLogHookIdempotent(t *testing.T) {

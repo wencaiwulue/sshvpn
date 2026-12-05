@@ -24,6 +24,7 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/wencaiwulue/sship/internal/lifecycle"
 	"github.com/wencaiwulue/sship/pkg/engine"
 	"github.com/wencaiwulue/sship/pkg/ssh"
 	"github.com/wencaiwulue/sship/pkg/tun"
@@ -44,14 +45,14 @@ type MobileConfig struct {
 	// "ipv4" or "ipv6". The VpnService.Builder applies it; the engine's
 	// gVisor stack always registers both protocols.
 	Stack string
-	// InstallServer bootstraps the server on the remote host over SSH when
+	// InstallServer bootstraps the sship server on the remote host over SSH when
 	// nothing is listening on the loopback port (profile toggle).
 	InstallServer bool
 	// Version selects the matching server release for InstallServer.
 	Version string
 	// MTU is the gVisor link MTU (0 → 1500). Set it to the same value the
-	// app gave VpnService.Builder.setMtu: frames larger than the device MTU
-	// are dropped silently by the kernel. The TUN device MTU itself is the
+	// app gave VpnService.Builder.setMtu: frames larger than the device MTU are
+	// dropped silently by the kernel. The TUN device MTU itself is the
 	// mtu parameter of Start, passed through unchanged.
 	MTU int32
 }
@@ -74,13 +75,11 @@ type EventListener interface {
 // *engine.Engine; tests can exercise wrapper lifecycle decisions without an
 // external SSH server or a kernel TUN device.
 type coreEngine interface {
-	Prepare(context.Context, engine.Config, engine.SocketProtector) error
-	DnsServers() []string
-	RemoteIPv6() bool
-	Start(net.Conn) error
-	Done() <-chan error
-	Stop()
-	Close()
+	Prepare(context.Context, engine.Config, engine.SocketProtector) (engine.Info, error)
+	Start(engine.Runtime) error
+	Done() <-chan struct{}
+	Wait() error
+	Close() error
 }
 
 // Engine adapts pkg/engine to the gomobile surface. One Engine per VPN
@@ -91,9 +90,13 @@ type Engine struct {
 
 	fingerprintMu      sync.RWMutex
 	hostKeyFingerprint string
+	remoteIPv6         bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	eventsMu sync.Mutex
+	events   *lifecycle.Actor
 }
 
 // NewEngine is the gomobile constructor. The created context scopes the
@@ -149,13 +152,14 @@ func (e *Engine) Prepare(cfg *MobileConfig, p SocketProtector) (string, error) {
 	if p != nil {
 		prot = protectorAdapter{p: p}
 	}
-	if err := e.eng.Prepare(e.ctx, e.config, prot); err != nil {
-		// Core Prepare owns attempt-local cleanup on every failure. In
-		// particular, an overlapping failed attempt must not Close a session
-		// that another attempt successfully committed in the meantime.
+	info, err := e.eng.Prepare(e.ctx, e.config, prot)
+	if err != nil {
 		return "", err
 	}
-	return androidDNSServers(e.eng.DnsServers())
+	e.fingerprintMu.Lock()
+	e.remoteIPv6 = info.RemoteIPv6
+	e.fingerprintMu.Unlock()
+	return androidDNSServers(info.DNSServers)
 }
 
 // hostKeyCallback implements the app's per-profile trust-on-first-use policy.
@@ -182,14 +186,15 @@ func (e *Engine) HostKeyFingerprint() string {
 	return e.hostKeyFingerprint
 }
 
-// RemoteIPv6 reports whether the SSH server has working IPv6 connectivity
-// (probed during Prepare). Kotlin skips the v6 address/route in dual mode
-// when false; an explicit ipv6-only profile should be rejected as unworkable.
-func (e *Engine) RemoteIPv6() bool { return e.eng.RemoteIPv6() }
+// RemoteIPv6 reports the snapshot returned by Prepare.
+func (e *Engine) RemoteIPv6() bool {
+	e.fingerprintMu.RLock()
+	defer e.fingerprintMu.RUnlock()
+	return e.remoteIPv6
+}
 
 // androidDNSServers filters addresses that would resolve on the phone itself
-// rather than on the SSH server. Keep this at the mobile boundary: the CLI's
-// DnsServers and resolv.conf behavior must remain byte-unchanged.
+// rather than on the SSH server.
 func androidDNSServers(servers []string) (string, error) {
 	usable := make([]string, 0, len(servers))
 	for _, server := range servers {
@@ -205,18 +210,14 @@ func androidDNSServers(servers []string) (string, error) {
 	return strings.Join(usable, ","), nil
 }
 
-// newFileConn is a test seam for proving Start's exactly-one-close contract
-// without requiring a kernel TUN device in unit tests.
+// newFileConn is a test seam for proving Start's ownership contract without
+// requiring a kernel TUN device in unit tests.
 var newFileConn = tun.NewFileConn
 
 // Start converts the VpnService fd into a TUN conn and runs the engine.
 // The caller must detach its ParcelFileDescriptor immediately before this
 // call. Go consumes the original fd on every path: NewFileConn closes it if
-// device construction fails, Start closes the conn if engine startup fails,
-// and the Done watcher closes it after a successful run. mtu is the TUN device
-// MTU (ignored by Android's no-PI path, where Builder.setMtu is authoritative);
-// the gVisor link MTU comes from MobileConfig.MTU. Non-blocking: terminal state
-// is delivered via l.OnDisconnected.
+// device construction fails, and the first core Start call owns conn afterward.
 func (e *Engine) Start(fd int32, mtu int32, l EventListener) error {
 	if fd < 0 {
 		return fmt.Errorf("invalid tun fd %d", fd)
@@ -225,43 +226,44 @@ func (e *Engine) Start(fd int32, mtu int32, l EventListener) error {
 	if err != nil {
 		return err
 	}
-	if err := e.eng.Start(conn); err != nil {
-		_ = conn.Close()
+	if err := e.eng.Start(engine.Runtime{TUN: conn}); err != nil {
 		return err
 	}
-	if l != nil {
-		l.OnConnected()
-	}
-	go func() {
-		err := <-e.eng.Done()
-		// The conn is ours (built from the VpnService fd); close it on
-		// every exit path — the engine never owns it.
-		_ = conn.Close()
-		if l != nil {
-			reason := "stopped"
-			if err != nil && !errors.Is(err, context.Canceled) {
-				reason = err.Error()
-			}
-			l.OnDisconnected(reason)
-		}
-	}()
+	e.startEvents(l)
 	return nil
 }
 
-// Stop terminates the engine session and releases its resources. It composes
-// the engine's two teardown entry points:
-//   - eng.Stop() cancels the run context when Start was reached (Done()
-//     then fires and run() tears the data plane down);
-//   - eng.Close() releases the SSH/tunnel resources when Start was never
-//     reached (abandoned Prepare); after Start it is a no-op, so both are
-//     safe to call unconditionally.
-//
-// It also cancels the session context, aborting an in-flight Prepare dial,
-// and is idempotent.
-func (e *Engine) Stop() {
+func (e *Engine) startEvents(listener EventListener) {
+	e.eventsMu.Lock()
+	defer e.eventsMu.Unlock()
+	e.events = lifecycle.Start(context.Background(), "mobile-events", func(context.Context, *lifecycle.Actor) error {
+		if listener != nil {
+			listener.OnConnected()
+		}
+		<-e.eng.Done()
+		if listener != nil {
+			reason := "stopped"
+			if err := e.eng.Wait(); err != nil {
+				reason = err.Error()
+			}
+			listener.OnDisconnected(reason)
+		}
+		return nil
+	})
+}
+
+// Stop synchronously terminates the session, joins core teardown, and waits
+// for the serialized event actor to publish its terminal callback.
+func (e *Engine) Stop() error {
 	e.cancel()
-	e.eng.Stop()
-	e.eng.Close()
+	result := e.eng.Close()
+	e.eventsMu.Lock()
+	events := e.events
+	e.eventsMu.Unlock()
+	if events != nil {
+		result = errors.Join(result, events.Wait())
+	}
+	return result
 }
 
 // GetLogs returns the last ringSize log lines (engine + app via logrus).
