@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func TestPrepareAfterCloseCanPrepareAgain(t *testing.T) {
 	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
 		return &gossh.Client{Conn: &fakeSSHConn{}}, nil
 	}
-	remoteRun = func(*gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+	remoteRun = func(context.Context, *gossh.Client, string, map[string]string) ([]byte, []byte, error) {
 		return []byte("nameserver 1.1.1.1\n"), nil, nil
 	}
 	var peers []net.Conn
@@ -109,8 +110,9 @@ func TestPrepareAfterCloseCanPrepareAgain(t *testing.T) {
 // closeTrackingSSHConn proves when an acquired SSH client is actually closed.
 type closeTrackingSSHConn struct {
 	fakeSSHConn
-	closed    chan struct{}
-	closeOnce sync.Once
+	closed     chan struct{}
+	closeOnce  sync.Once
+	closeCalls atomic.Int32
 }
 
 func newCloseTrackingSSHClient() (*gossh.Client, *closeTrackingSSHConn) {
@@ -119,8 +121,96 @@ func newCloseTrackingSSHClient() (*gossh.Client, *closeTrackingSSHConn) {
 }
 
 func (c *closeTrackingSSHConn) Close() error {
+	c.closeCalls.Add(1)
 	c.closeOnce.Do(func() { close(c.closed) })
 	return nil
+}
+
+func TestPrepareTransportRemoteRunFailureClosesSSH(t *testing.T) {
+	oldDial, oldRemoteRun := dialSSHRemote, remoteRun
+	t.Cleanup(func() { dialSSHRemote, remoteRun = oldDial, oldRemoteRun })
+	client, conn := newCloseTrackingSSHClient()
+	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
+		return client, nil
+	}
+	remoteRun = func(context.Context, *gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+		return nil, nil, errors.New("remote command failed")
+	}
+	_, err := prepareTransport(context.Background(), Config{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "read remote resolv.conf") {
+		t.Fatalf("prepareTransport error = %v", err)
+	}
+	select {
+	case <-conn.closed:
+	default:
+		t.Fatal("acquired SSH client was not closed")
+	}
+}
+
+func TestPrepareTransportLaterFailuresCloseSSH(t *testing.T) {
+	tests := []struct {
+		name       string
+		cfg        Config
+		openTunnel func(*gossh.Client, string) (*yamux.Session, error)
+	}{
+		{
+			name: "router failure",
+			cfg:  Config{Mode: "pac", PAC: filepath.Join(t.TempDir(), "missing.pac")},
+		},
+		{
+			name: "openTunnel failure",
+			openTunnel: func(*gossh.Client, string) (*yamux.Session, error) {
+				return nil, errors.New("open tunnel failed")
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldDial, oldRemoteRun, oldOpenTunnel := dialSSHRemote, remoteRun, openTunnel
+			t.Cleanup(func() { dialSSHRemote, remoteRun, openTunnel = oldDial, oldRemoteRun, oldOpenTunnel })
+			client, conn := newCloseTrackingSSHClient()
+			dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
+				return client, nil
+			}
+			remoteRun = func(context.Context, *gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+				return []byte("nameserver 1.1.1.1\n"), nil, nil
+			}
+			if tc.openTunnel != nil {
+				openTunnel = tc.openTunnel
+			}
+			_, err := prepareTransport(context.Background(), tc.cfg, nil)
+			if err == nil {
+				t.Fatal("prepareTransport unexpectedly succeeded")
+			}
+			select {
+			case <-conn.closed:
+			default:
+				t.Fatal("acquired SSH client was not closed")
+			}
+		})
+	}
+}
+
+func TestTransportCloseConcurrentCallers(t *testing.T) {
+	client, conn := newCloseTrackingSSHClient()
+	transport := &transportActor{sshClient: client}
+	results := make(chan error, 8)
+	for range 8 {
+		go func() { results <- transport.Close() }()
+	}
+	for range 8 {
+		if err := <-results; err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+	select {
+	case <-conn.closed:
+	default:
+		t.Fatal("SSH client was not closed")
+	}
+	if got := conn.closeCalls.Load(); got != 1 {
+		t.Fatalf("SSH Close calls = %d, want 1", got)
+	}
 }
 
 func TestPrepareFailureAfterDialClosesSSHClient(t *testing.T) {
@@ -132,7 +222,7 @@ func TestPrepareFailureAfterDialClosesSSHClient(t *testing.T) {
 	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
 		return client, nil
 	}
-	remoteRun = func(*gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+	remoteRun = func(context.Context, *gossh.Client, string, map[string]string) ([]byte, []byte, error) {
 		return nil, nil, errors.New("remote command failed")
 	}
 
@@ -156,7 +246,7 @@ func TestPrepareDoesNotCommitAfterConcurrentClose(t *testing.T) {
 	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
 		return client, nil
 	}
-	remoteRun = func(*gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+	remoteRun = func(context.Context, *gossh.Client, string, map[string]string) ([]byte, []byte, error) {
 		return []byte("nameserver 1.1.1.1\n"), nil, nil
 	}
 
@@ -522,7 +612,7 @@ func TestRemoteIPv6Probe(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			probeV6 = func(context.Context, *gossh.Client) bool { return tc.probeReply == "yes\n" }
-			remoteRun = func(_ *gossh.Client, cmd string, _ map[string]string) ([]byte, []byte, error) {
+			remoteRun = func(_ context.Context, _ *gossh.Client, cmd string, _ map[string]string) ([]byte, []byte, error) {
 				return []byte("nameserver 1.1.1.1\n"), nil, nil
 			}
 			e := New()

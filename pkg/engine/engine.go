@@ -6,7 +6,6 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,16 +13,13 @@ import (
 	"sync"
 
 	"github.com/hashicorp/yamux"
-	"github.com/miekg/dns"
 	log "github.com/sirupsen/logrus"
 	gossh "golang.org/x/crypto/ssh"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
-	"github.com/wencaiwulue/sship/pkg/config"
 	"github.com/wencaiwulue/sship/pkg/netstack"
-	"github.com/wencaiwulue/sship/pkg/serverinstall"
 	"github.com/wencaiwulue/sship/pkg/ssh"
 )
 
@@ -54,6 +50,7 @@ type Engine struct {
 	cfg        Config
 	sshClient  *gossh.Client
 	session    *yamux.Session
+	transport  *transportActor
 	router     netstack.Router
 	directDial netstack.DirectDialer
 	dnsServers []string
@@ -90,8 +87,10 @@ var ErrAlreadyPrepared = errors.New("engine already prepared")
 // changing the public configuration API or requiring a test SSH server.
 var (
 	dialSSHRemote = ssh.DialSshRemote
-	remoteRun     = ssh.RemoteRun
-	openTunnel    = netstack.DialTunnel
+	remoteRun     = func(_ context.Context, client *gossh.Client, command string, env map[string]string) ([]byte, []byte, error) {
+		return ssh.RemoteRun(client, command, env)
+	}
+	openTunnel = netstack.DialTunnel
 	// probeV6 is a test seam for the IPv6 connectivity probe.
 	probeV6 = probeRemoteIPv6
 )
@@ -105,75 +104,17 @@ func New() *Engine { return &Engine{} }
 // Prepare. A nil SocketProtector means no VPN exists (CLI case) and socket
 // protection is skipped.
 func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) error {
+	// Capture the generation before any acquisition so a concurrent Close can
+	// invalidate this attempt while transport preparation remains lock-free.
 	e.mu.Lock()
-	prepared := e.prepared
 	closeGeneration := e.closeGeneration
 	e.mu.Unlock()
-	if prepared {
-		return ErrAlreadyPrepared
-	}
-	if cfg.Mode != "" && cfg.Mode != string(config.ProxyTypeGlobal) && cfg.Mode != string(config.ProxyTypePAC) {
-		return fmt.Errorf("invalid mode %q", cfg.Mode)
-	}
-	if cfg.MTU <= 0 {
-		cfg.MTU = 1500
-	}
-	if cfg.Port <= 0 {
-		cfg.Port = config.DefaultPort
-	}
-	sshCfg := cfg.SSH
-	// The engine's own outbound dials (SSH first hop, PAC-direct flows)
-	// must bypass the VPN on Android.
-	sshCfg.Dialer = NewProtectedDialer(p)
 
-	// 1. SSH connection
-	sshClient, err := dialSSHRemote(ctx, &sshCfg, nil)
+	prepared, err := prepareTransport(ctx, cfg, p)
 	if err != nil {
-		return classifySshError(err)
-	}
-
-	// 1b. optional server bootstrap: nothing listening yet → install + start
-	if cfg.InstallServer {
-		if err := serverinstall.Ensure(ctx, sshClient, cfg.Port, cfg.Version); err != nil {
-			_ = sshClient.Close()
-			return fmt.Errorf("install server: %w", err)
-		}
-	}
-
-	// 2. remote DNS config
-	stdout, errout, err := remoteRun(sshClient, "cat /etc/resolv.conf", nil)
-	if err != nil {
-		_ = sshClient.Close()
-		return fmt.Errorf("read remote resolv.conf: %w: %s", err, errout)
-	}
-	resolvConf, err := dns.ClientConfigFromReader(bytes.NewReader(stdout))
-	if err != nil {
-		_ = sshClient.Close()
-		return fmt.Errorf("parse remote resolv.conf: %w", err)
-	}
-
-	// Probe the server's own IPv6 capability by actually DIALING a well-known
-	// v6 target THROUGH the established SSH connection — exactly what the
-	// tunnel will ask the server to do for v6 flows. No dependency on remote
-	// tooling (no `ip`/procfs), no false negatives on minimal systems: a
-	// failed dial means the server cannot reach v6 targets, full stop.
-	// Common on IPv4-only VPSes; dual-stack sessions then fall back to
-	// IPv4-only instead of black-holing v6 flows.
-	remoteV6 := probeV6(ctx, sshClient)
-
-	// 3. router (global or PAC)
-	router, err := NewRouter(ctx, cfg.Mode, cfg.PAC)
-	if err != nil {
-		_ = sshClient.Close()
 		return err
 	}
-
-	// 4. tunnel (single yamux session over one direct-tcpip channel)
-	session, err := openTunnel(sshClient, fmt.Sprintf("127.0.0.1:%d", cfg.Port))
-	if err != nil {
-		_ = sshClient.Close()
-		return err
-	}
+	cfg.MTU = int(prepared.mtu)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -181,27 +122,25 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, p SocketProtector) err
 	// Reject this result and release its resources instead of overwriting the
 	// live session and leaking the old one.
 	if e.prepared {
-		_ = session.Close()
-		_ = sshClient.Close()
+		_ = prepared.transport.Close()
 		return ErrAlreadyPrepared
 	}
 	// Close increments the generation even when no fields were committed.
 	// If teardown won while this Prepare was doing network work, release the
 	// local resources instead of publishing a live session after Close.
 	if e.closeGeneration != closeGeneration {
-		_ = session.Close()
-		_ = sshClient.Close()
+		_ = prepared.transport.Close()
 		return errors.New("engine closed during prepare")
 	}
 	e.cfg = cfg
-	e.sshClient = sshClient
-	e.dnsServers = resolvConf.Servers
-	e.remoteIPv6 = remoteV6
-	e.router = router
-	e.session = session
+	e.transport = prepared.transport
+	e.sshClient = prepared.transport.sshClient
+	e.session = prepared.transport.session
+	e.router = prepared.router
+	e.directDial = prepared.direct
+	e.dnsServers = prepared.info.DNSServers
+	e.remoteIPv6 = prepared.info.RemoteIPv6
 	e.prepared = true
-	// direct (PAC DIRECT) dials must bypass the VPN
-	e.directDial = protectedDirectDialer(p)
 	return nil
 }
 
@@ -334,14 +273,12 @@ func (e *Engine) Close() {
 		return
 	}
 	e.prepared = false
-	if e.session != nil {
-		_ = e.session.Close()
-		e.session = nil
+	if e.transport != nil {
+		_ = e.transport.Close()
+		e.transport = nil
 	}
-	if e.sshClient != nil {
-		_ = e.sshClient.Close()
-		e.sshClient = nil
-	}
+	e.session = nil
+	e.sshClient = nil
 }
 
 // safeGo runs fn on a new goroutine, converting a panic into a log line
