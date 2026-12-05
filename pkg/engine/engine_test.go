@@ -468,6 +468,83 @@ func newTestEngine(t *testing.T, runtime Runtime) *Engine {
 	return e
 }
 
+func TestEnginePrepareDoesNotCancelTransport(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	oldDial, oldRemoteRun, oldOpenTunnel, oldProbeV6 := dialSSHRemote, remoteRun, openTunnel, probeV6
+	t.Cleanup(func() {
+		dialSSHRemote, remoteRun, openTunnel, probeV6 = oldDial, oldRemoteRun, oldOpenTunnel, oldProbeV6
+	})
+
+	client, conn := newCloseTrackingSSHClient()
+	dialSSHRemote = func(ctx context.Context, _ *ssh.SshConfig, _ <-chan struct{}) (*gossh.Client, error) {
+		context.AfterFunc(ctx, func() { _ = client.Close() })
+		return client, nil
+	}
+	remoteRun = func(context.Context, *gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+		return []byte("nameserver 1.1.1.1\n"), nil, nil
+	}
+	probeV6 = func(context.Context, *gossh.Client) (bool, error) { return false, nil }
+	openTunnel = func(*gossh.Client, string) (*yamux.Session, error) {
+		tunnel, peer := net.Pipe()
+		t.Cleanup(func() { _ = peer.Close() })
+		session, err := yamux.Client(tunnel, nil)
+		if err != nil {
+			return nil, err
+		}
+		go func() {
+			select {
+			case <-conn.closed:
+				_ = session.Close()
+			case <-session.CloseChan():
+			}
+		}()
+		return session, nil
+	}
+
+	e := New()
+	defer func() { _ = e.Close() }()
+	if _, err := e.Prepare(context.Background(), Config{}, nil); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+
+	// The real SSH watcher closes its connection when the Prepare worker's
+	// context is canceled. Give that asynchronous callback a bounded window;
+	// if it fires, wait for the dependent tunnel to terminate the Engine so the
+	// broken implementation reaches Start deterministically.
+	select {
+	case <-conn.closed:
+		select {
+		case <-e.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("SSH closed after Prepare but Engine did not observe tunnel death")
+		}
+	case <-time.After(100 * time.Millisecond):
+		select {
+		case <-conn.closed:
+			t.Fatal("SSH client closed after the Prepare worker returned")
+		default:
+		}
+	}
+
+	if err := e.Start(Runtime{TUN: newDeadConn()}); err != nil {
+		t.Fatalf("Start after Prepare = %v, want success", err)
+	}
+	select {
+	case <-conn.closed:
+		t.Fatal("successful Start did not keep the SSH client open")
+	default:
+	}
+
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case <-conn.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("explicit Close did not close the SSH client")
+	}
+}
+
 func TestEngineTunDeathPreservesCause(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	conn := newDeadConn()

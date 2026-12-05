@@ -92,6 +92,7 @@ type engineState struct {
 
 	prepareOutcomes <-chan prepareOutcome
 	prepareDone     <-chan struct{}
+	prepareCleanup  func()
 	startOutcomes   <-chan startOutcome
 	startDone       <-chan struct{}
 }
@@ -247,13 +248,15 @@ func (e *Engine) run(ctx context.Context, actor *lifecycle.Actor) error {
 			state.phase = "Preparing"
 			prepareDone := make(chan struct{})
 			state.prepareDone = prepareDone
-			actor.Go("prepare", func(workerCtx context.Context) {
+			prepareCtx, cancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(command.ctx, cancel)
+			state.prepareCleanup = func() {
+				stop()
+				cancel()
+			}
+			actor.Go("prepare", func(context.Context) {
 				defer close(prepareDone)
-				workerCtx, cancel := context.WithCancel(workerCtx)
-				stop := context.AfterFunc(command.ctx, cancel)
-				defer stop()
-				defer cancel()
-				result, err := prepareTransport(workerCtx, command.cfg, command.protector)
+				result, err := prepareTransport(prepareCtx, command.cfg, command.protector)
 				prepared <- prepareOutcome{command: command, prepared: result, err: err}
 			})
 
@@ -395,6 +398,10 @@ func (s *engineState) closePendingStart() error {
 // select, so no worker-local cleanup error is discarded.
 func (s *engineState) shutdown(cause error) error {
 	var cleanup error
+	if s.prepareCleanup != nil {
+		s.prepareCleanup()
+		s.prepareCleanup = nil
+	}
 	if s.dataPlane != nil {
 		s.dataPlane.closeStack()
 	}
