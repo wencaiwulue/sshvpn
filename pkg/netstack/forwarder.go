@@ -70,8 +70,9 @@ type Router interface {
 type TunnelDialer func(ctx context.Context) (net.Conn, error)
 
 // DirectDialer dials a flow target locally (PAC DIRECT path). nil means
-// "use the default net.DialTimeout". The engine injects a
-// VPN-protecting dialer on Android so direct flows bypass the VPN.
+// default direct dialing with a net.Dialer using dialTimeout and DialContext.
+// The engine injects a VPN-protecting dialer on Android so direct flows bypass
+// the VPN.
 //
 // For "udp" dials the returned conn MUST be a *net.UDPConn: the direct UDP
 // path (serveUDPConn) uses the type to pick native, unframed datagram
@@ -79,8 +80,8 @@ type TunnelDialer func(ctx context.Context) (net.Conn, error)
 // stream framing instead.
 type DirectDialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
-// defaultDirectDial is the DirectDialer used when dd is nil: today's
-// net.DialTimeout behavior.
+// defaultDirectDial is the DirectDialer used when dd is nil. DialContext
+// honors flow cancellation while Timeout retains the existing dial bound.
 func defaultDirectDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := net.Dialer{Timeout: dialTimeout}
 	return d.DialContext(ctx, network, addr)
@@ -125,7 +126,7 @@ func (s *FlowSupervisor) UDPForwarder(st *stack.Stack) func(stack.TransportEndpo
 }
 
 // TCPForwarder returns the gVisor TCP transport handler for stack s. A nil
-// dd keeps the default local dialing (net.DialTimeout).
+// dd keeps the default local DialContext dialing with dialTimeout.
 //
 // Deprecated: use NewFlowSupervisor and its TCPForwarder method.
 func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
@@ -155,8 +156,8 @@ func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) fun
 
 // UDPForwarder returns the gVisor UDP transport handler. onAnswer is called
 // for every datagram returning from the remote side (used to sniff DNS
-// answers and pin routes). A nil dd keeps the default local dialing
-// (net.DialTimeout).
+// answers and pin routes). A nil dd keeps the default local DialContext
+// dialing with dialTimeout.
 //
 // Deprecated: use NewFlowSupervisor and its UDPForwarder method.
 func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onAnswer func(data []byte)) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {

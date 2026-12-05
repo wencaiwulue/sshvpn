@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/goleak"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
@@ -21,6 +22,7 @@ func (f routerFunc) Route(ctx context.Context, target string) (bool, error) {
 }
 
 func TestFlowCloseCancelsAndJoinsDial(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	local, peer := net.Pipe()
 	defer peer.Close()
 	dialStarted := make(chan struct{})
@@ -47,6 +49,7 @@ func TestFlowCloseCancelsAndJoinsDial(t *testing.T) {
 }
 
 func TestFlowWorkerPanicIsReturned(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	local, peer := net.Pipe()
 	defer peer.Close()
 	router := routerFunc(func(context.Context, string) (bool, error) { panic("route boom") })
@@ -101,8 +104,10 @@ func (c *joinProbeConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *joinProbeConn) SetWriteDeadline(time.Time) error { return nil }
 
 func TestServeUDPConnJoinsLocalReader(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	s := newUDPTestStack(t)
-	t.Cleanup(s.Destroy)
+	// Destroy must run before the deferred leak check, not as a later t.Cleanup.
+	defer s.Destroy()
 	local, err := gonet.DialUDP(s,
 		&tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFromSlice(net.ParseIP("10.0.0.1").To4())},
 		&tcpip.FullAddress{Addr: tcpip.AddrFromSlice(net.ParseIP("10.0.0.9").To4()), Port: 53},

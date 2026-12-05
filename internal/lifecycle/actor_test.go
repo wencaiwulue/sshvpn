@@ -52,6 +52,7 @@ func TestActorWorkerPanicBecomesTerminalError(t *testing.T) {
 }
 
 func TestActorConcurrentWaitReturnsSameError(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	want := errors.New("terminal")
 	actor := Start(context.Background(), "test", func(context.Context, *Actor) error { return want })
 	results := make(chan error, 8)
@@ -82,6 +83,7 @@ func TestMailboxCancellation(t *testing.T) {
 }
 
 func TestWaitHasDeadlineGuard(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	actor := Start(context.Background(), "test", func(ctx context.Context, a *Actor) error {
 		<-ctx.Done()
 		return nil

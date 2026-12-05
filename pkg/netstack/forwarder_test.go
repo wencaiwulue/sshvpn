@@ -106,6 +106,7 @@ func testStack(t *testing.T) *stack.Stack {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
+	t.Cleanup(s.Destroy)
 	if err := s.CreateNIC(1, channel.New(256, 1500, "")); err != nil {
 		t.Fatalf("CreateNIC: %v", err)
 	}
@@ -152,7 +153,7 @@ func TestDialRemotePassesContextToTunnelDialer(t *testing.T) {
 
 // TestForwarderDirectFlowUsesInjectedDirectDialer pins the wiring at the unit
 // that chooses the dialer: dialRemote with a direct router must call the
-// injected DirectDialer, never net.DialTimeout, and the TCP/UDP forwarders
+// injected DirectDialer, never defaultDirectDial, and the TCP/UDP forwarders
 // must accept it without panicking.
 type udpTestFlow struct {
 	src     tcpip.Address
@@ -175,6 +176,7 @@ func newUDPForwarderTestStackWithRouter(t *testing.T, r Router, d TunnelDialer, 
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 		HandleLocal:        false,
 	})
+	t.Cleanup(s.Destroy)
 	ch := channel.New(256, 1500, "")
 	if err := s.CreateNIC(1, ch); err != nil {
 		t.Fatalf("CreateNIC: %v", err)
@@ -184,7 +186,6 @@ func newUDPForwarderTestStackWithRouter(t *testing.T, r Router, d TunnelDialer, 
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
 	supervisor := NewFlowSupervisor(context.Background(), r, d, dd, onAnswer)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, supervisor.UDPForwarder(s))
-	t.Cleanup(s.Destroy)
 	t.Cleanup(func() { _ = supervisor.Close() })
 	return s, ch, udpTestFlow{
 		src:     tcpip.AddrFromSlice(net.ParseIP("192.168.0.1").To4()),
@@ -412,9 +413,10 @@ func TestForwarderDirectFlowUsesInjectedDirectDialer(t *testing.T) {
 }
 
 // TestForwarderNilDirectDialerIsDefault verifies the nil DirectDialer keeps
-// today's behavior: the direct branch falls back to defaultDirectDial (a
-// net.DialTimeout wrapper) instead of a nil-func panic. UDP "connect" is
-// local-only, so dialing 127.0.0.1 succeeds instantly and deterministically.
+// the default behavior: the direct branch falls back to defaultDirectDial,
+// which uses DialContext with dialTimeout, instead of a nil-func panic. UDP
+// "connect" is local-only, so dialing 127.0.0.1 succeeds instantly and
+// deterministically.
 func TestForwarderNilDirectDialerIsDefault(t *testing.T) {
 	r := staticRouter{direct: true}
 	id := testEndpointID()
@@ -450,6 +452,7 @@ func TestTCPForwarderFlowThreadsDirectDialerThroughStack(t *testing.T) {
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 		HandleLocal:        false,
 	})
+	t.Cleanup(s.Destroy)
 	ch := channel.New(256, 1500, "")
 	if err := s.CreateNIC(1, ch); err != nil {
 		t.Fatalf("CreateNIC: %v", err)

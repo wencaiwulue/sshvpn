@@ -357,7 +357,7 @@ func closeRuntime(runtime Runtime) error {
 // protectedDirectDialer returns the DirectDialer for PAC-direct flows: the
 // engine's protected dialer, so direct flows bypass the VPN on Android. A nil
 // protector means no VPN exists (CLI case): nil is returned so forwarders keep
-// the default net.DialTimeout direct dialing.
+// the default DialContext-based direct dialing with the same timeout.
 func protectedDirectDialer(p SocketProtector) netstack.DirectDialer {
 	if p == nil {
 		return nil

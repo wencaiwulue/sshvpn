@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+	"go.uber.org/goleak"
 	gossh "golang.org/x/crypto/ssh"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -204,6 +205,7 @@ func TestPrepareFailureAfterDialClosesSSHClient(t *testing.T) {
 }
 
 func TestCloseDuringPrepareWaitsForWorker(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	client, conn := newCloseTrackingSSHClient()
 	oldDial, oldRemoteRun := dialSSHRemote, remoteRun
 	t.Cleanup(func() { dialSSHRemote, remoteRun = oldDial, oldRemoteRun })
@@ -254,6 +256,7 @@ func (g *recordingGuard) Restore() error {
 }
 
 func TestStartBeforePrepareConsumesRuntime(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	e := New()
 	conn := newDeadConn()
 	guard := &recordingGuard{}
@@ -271,6 +274,7 @@ func TestStartBeforePrepareConsumesRuntime(t *testing.T) {
 }
 
 func TestStartAfterCloseConsumesRuntime(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	for range 64 {
 		e := New()
 		if err := e.Close(); err != nil {
@@ -288,6 +292,7 @@ func TestStartAfterCloseConsumesRuntime(t *testing.T) {
 }
 
 func TestConcurrentCloseIsStable(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	e := New()
 	results := make(chan error, 16)
 	for range 16 {
@@ -306,6 +311,7 @@ func TestConcurrentCloseIsStable(t *testing.T) {
 }
 
 func TestStartRejectsNilConn(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	e := prepareTestEngine(t, Config{})
 	if err := e.Start(Runtime{}); err == nil || !strings.Contains(err.Error(), "nil tun conn") {
 		t.Fatalf("Start(nil) error = %v, want nil tun conn", err)
@@ -463,6 +469,7 @@ func newTestEngine(t *testing.T, runtime Runtime) *Engine {
 }
 
 func TestEngineTunDeathPreservesCause(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	conn := newDeadConn()
 	e := newTestEngine(t, Runtime{TUN: conn})
 	if err := conn.Close(); err != nil {
@@ -479,6 +486,7 @@ func TestEngineTunDeathPreservesCause(t *testing.T) {
 }
 
 func TestEngineExplicitCloseReturnsNil(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	e := newTestEngine(t, Runtime{TUN: newDeadConn()})
 	if err := e.Close(); err != nil {
 		t.Fatalf("Close = %v, want nil", err)
@@ -489,6 +497,7 @@ func TestEngineExplicitCloseReturnsNil(t *testing.T) {
 }
 
 func TestEngineCloseJoinsRestoreFailure(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	guard := &recordingGuard{err: errors.New("restore")}
 	e := newTestEngine(t, Runtime{TUN: newDeadConn(), Network: guard})
 	if err := e.Close(); !errors.Is(err, guard.err) {
@@ -503,6 +512,7 @@ func TestEngineCloseJoinsRestoreFailure(t *testing.T) {
 }
 
 func TestRepeatedStartLeavesNewRuntimeWithCaller(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	e := newTestEngine(t, Runtime{TUN: newDeadConn()})
 	conn := newDeadConn()
 	guard := &recordingGuard{}
@@ -539,6 +549,7 @@ func (p *blockingProtector) Protect(int) error {
 }
 
 func TestDoneWaitsForBlockedFlow(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	installSuccessfulPrepare(t)
 	pac := filepath.Join(t.TempDir(), "direct.pac")
 	if err := os.WriteFile(pac, []byte(`function FindProxyForURL(url, host) { return "DIRECT"; }`), 0o644); err != nil {
@@ -604,6 +615,7 @@ func testUDPPacket() []byte {
 }
 
 func TestCloseDuringStartWaitsForWorker(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	e := prepareTestEngine(t, Config{})
 	oldNewStackRuntime := newStackRuntime
 	t.Cleanup(func() { newStackRuntime = oldNewStackRuntime })
@@ -640,6 +652,7 @@ func TestCloseDuringStartWaitsForWorker(t *testing.T) {
 }
 
 func TestEnginePreparePanicAfterSSHAcquisitionClosesClient(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	client, conn := newCloseTrackingSSHClient()
 	oldDial, oldRemoteRun := dialSSHRemote, remoteRun
 	t.Cleanup(func() { dialSSHRemote, remoteRun = oldDial, oldRemoteRun })
@@ -675,6 +688,7 @@ func (l *trackingLinkEndpoint) Close() {
 }
 
 func TestEngineStartPanicAfterPartialDataPlaneClosesResources(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	e := prepareTestEngine(t, Config{})
 	oldSetHandlers := setDataPlaneHandlers
 	t.Cleanup(func() { setDataPlaneHandlers = oldSetHandlers })
@@ -719,6 +733,7 @@ func TestEngineStartPanicAfterPartialDataPlaneClosesResources(t *testing.T) {
 }
 
 func TestEngineStackConstructorPanicClosesPartialRuntime(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	e := prepareTestEngine(t, Config{})
 	oldNewGVisorStack, oldNewTunEndpoint := newGVisorStack, newTunEndpoint
 	t.Cleanup(func() { newGVisorStack, newTunEndpoint = oldNewGVisorStack, oldNewTunEndpoint })
@@ -755,6 +770,7 @@ func TestEngineStackConstructorPanicClosesPartialRuntime(t *testing.T) {
 }
 
 func TestEnginePrepareWorkerPanic(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	oldDial := dialSSHRemote
 	t.Cleanup(func() { dialSSHRemote = oldDial })
 	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
@@ -772,6 +788,7 @@ func TestEnginePrepareWorkerPanic(t *testing.T) {
 }
 
 func TestEngineMTUReachesLinkEndpoint(t *testing.T) {
+	defer goleak.VerifyNone(t)
 	for _, tc := range []struct {
 		name string
 		mtu  int

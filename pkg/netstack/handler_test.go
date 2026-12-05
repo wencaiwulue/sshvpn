@@ -45,7 +45,19 @@ func TestHandleTCPStreamProxiesRequest(t *testing.T) {
 
 	a, b := net.Pipe()
 	id := testID("127.0.0.1", uint16(targetAddr.Port))
-	go HandleTCPStream(b, id)
+	handlerDone := make(chan struct{})
+	go func() {
+		HandleTCPStream(b, id)
+		close(handlerDone)
+	}()
+	t.Cleanup(func() {
+		_ = a.Close()
+		select {
+		case <-handlerDone:
+		case <-time.After(3 * time.Second):
+			t.Error("TCP handler did not exit after the test stream closed")
+		}
+	})
 
 	// client side of pipe acts as the tunnel stream
 	// (HandleTCPStream does NOT read the header itself; write payload directly)
@@ -697,7 +709,19 @@ func TestHandleStreamDispatches(t *testing.T) {
 	targetAddr := target.Addr().(*net.TCPAddr)
 
 	a, b := net.Pipe()
-	go HandleStream(b) // reads header itself
+	handlerDone := make(chan struct{})
+	go func() {
+		HandleStream(b) // reads header itself
+		close(handlerDone)
+	}()
+	t.Cleanup(func() {
+		_ = a.Close()
+		select {
+		case <-handlerDone:
+		case <-time.After(3 * time.Second):
+			t.Error("dispatched handler did not exit after the test stream closed")
+		}
+	})
 
 	id := testID("127.0.0.1", uint16(targetAddr.Port))
 	_ = WriteProxyInfo(a, ProtoTCP, id)
