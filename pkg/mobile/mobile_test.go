@@ -201,30 +201,37 @@ func TestEngineStopWaitsForConcurrentStartEventRegistration(t *testing.T) {
 	go func() { stopResult <- e.Stop() }()
 	<-coreEngine.closeStarted
 
-	stopReturned := false
 	var stopErr error
+	stopFinished := false
 	select {
 	case stopErr = <-stopResult:
-		stopReturned = true
+		stopFinished = true
+		if stopErr != nil {
+			t.Fatalf("Stop: %v", stopErr)
+		}
+		if tracked.closes != 1 {
+			t.Fatalf("Stop returned with conn Close calls = %d, want 1", tracked.closes)
+		}
 	case <-time.After(30 * time.Millisecond):
 	}
 	close(coreEngine.startRelease)
 	if err := <-startResult; err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if !stopReturned {
-		stopErr = <-stopResult
+	if !stopFinished {
+		select {
+		case stopErr = <-stopResult:
+		case <-time.After(time.Second):
+			t.Fatal("Stop did not finish core teardown")
+		}
 	}
 	if stopErr != nil {
 		t.Fatalf("Stop: %v", stopErr)
 	}
-	if stopReturned {
-		t.Fatal("Stop returned before the concurrent Start registered its event actor")
-	}
 	select {
 	case <-listener.disconnected:
-	default:
-		t.Fatal("Stop returned before the event actor published OnDisconnected")
+	case <-time.After(time.Second):
+		t.Fatal("event actor did not publish OnDisconnected after core Done")
 	}
 	got := listener.snapshot()
 	if len(got) != 2 || got[0] != "connected" || got[1] != "disconnected" {
@@ -232,6 +239,106 @@ func TestEngineStopWaitsForConcurrentStartEventRegistration(t *testing.T) {
 	}
 	if tracked.closes != 1 {
 		t.Fatalf("conn Close calls = %d, want 1", tracked.closes)
+	}
+}
+
+type reentrantStopListener struct {
+	engine             *Engine
+	stopOnConnected    bool
+	connectedStop      chan error
+	disconnectedStop   chan error
+	disconnectedCalled chan struct{}
+	disconnectOnce     sync.Once
+}
+
+func (l *reentrantStopListener) OnConnected() {
+	if l.stopOnConnected {
+		l.connectedStop <- l.engine.Stop()
+	}
+}
+func (l *reentrantStopListener) OnDisconnected(string) {
+	l.disconnectOnce.Do(func() { close(l.disconnectedCalled) })
+	l.disconnectedStop <- l.engine.Stop()
+}
+
+func TestEngineStopReentrantFromOnConnected(t *testing.T) {
+	original := newFileConn
+	t.Cleanup(func() { newFileConn = original })
+	left, right := net.Pipe()
+	t.Cleanup(func() { _ = right.Close() })
+	newFileConn = func(int, int) (net.Conn, error) { return left, nil }
+	coreEngine := &fakeCoreEngine{done: make(chan struct{})}
+	e := NewEngine()
+	e.eng = coreEngine
+	listener := &reentrantStopListener{
+		engine: e, stopOnConnected: true, connectedStop: make(chan error, 1),
+		disconnectedStop: make(chan error, 1), disconnectedCalled: make(chan struct{}),
+	}
+	started := make(chan error, 1)
+	go func() { started <- e.Start(7, 1500, listener) }()
+	select {
+	case err := <-listener.connectedStop:
+		if err != nil {
+			t.Fatalf("Stop in OnConnected: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Stop deadlocked inside OnConnected")
+	}
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Start did not finish after reentrant Stop")
+	}
+	select {
+	case err := <-listener.disconnectedStop:
+		if err != nil {
+			t.Fatalf("Stop in OnDisconnected: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("OnDisconnected was not published after reentrant Stop")
+	}
+}
+
+func TestEngineStopReentrantFromOnDisconnected(t *testing.T) {
+	original := newFileConn
+	t.Cleanup(func() { newFileConn = original })
+	left, right := net.Pipe()
+	t.Cleanup(func() { _ = right.Close() })
+	newFileConn = func(int, int) (net.Conn, error) { return left, nil }
+	coreEngine := &fakeCoreEngine{done: make(chan struct{})}
+	e := NewEngine()
+	e.eng = coreEngine
+	listener := &reentrantStopListener{
+		engine: e, disconnectedStop: make(chan error, 1), disconnectedCalled: make(chan struct{}),
+	}
+	if err := e.Start(7, 1500, listener); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.Stop() }()
+	select {
+	case <-listener.disconnectedCalled:
+	case <-time.After(time.Second):
+		t.Fatal("OnDisconnected was not called")
+	}
+	select {
+	case err := <-listener.disconnectedStop:
+		if err != nil {
+			t.Fatalf("Stop in OnDisconnected: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Stop self-joined the event actor inside OnDisconnected")
+	}
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("outer Stop did not finish core teardown")
 	}
 }
 

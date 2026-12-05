@@ -82,8 +82,16 @@ func prepareTransport(ctx context.Context, cfg Config, protector SocketProtector
 	if err != nil {
 		return result, classifySshError(err)
 	}
-	stopCancel := context.AfterFunc(ctx, func() { _ = client.Close() })
-	defer stopCancel()
+	closeCallbackDone := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		defer close(closeCallbackDone)
+		_ = client.Close()
+	})
+	defer func() {
+		if !stopCancel() {
+			<-closeCallbackDone
+		}
+	}()
 	if cfg.InstallServer {
 		if err = serverinstall.Ensure(ctx, client, cfg.Port, cfg.Version); err != nil {
 			return result, fmt.Errorf("install server: %w", err)
@@ -98,7 +106,7 @@ func prepareTransport(ctx context.Context, cfg Config, protector SocketProtector
 		return result, fmt.Errorf("parse remote resolv.conf: %w", err)
 	}
 	remoteV6 := probeV6(ctx, client)
-	router, err := NewRouter(ctx, cfg.Mode, cfg.PAC)
+	router, err := newRouter(ctx, cfg.Mode, cfg.PAC)
 	if err != nil {
 		return result, err
 	}

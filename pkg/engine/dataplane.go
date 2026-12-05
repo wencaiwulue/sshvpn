@@ -52,12 +52,14 @@ func (d *dataPlane) closeStack() {
 	}
 }
 
-func (d *dataPlane) closeFlows() error {
+var closeDataPlaneFlows = func(d *dataPlane) error {
 	if d == nil || d.flows == nil {
 		return nil
 	}
 	return d.flows.Close()
 }
+
+func (d *dataPlane) closeFlows() error { return closeDataPlaneFlows(d) }
 
 func (d *dataPlane) wait() {
 	if d != nil && d.runtime != nil {

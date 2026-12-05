@@ -2,8 +2,10 @@ package netstack
 
 import (
 	"context"
+	"errors"
 	"net"
 
+	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"github.com/wencaiwulue/sship/internal/lifecycle"
@@ -52,6 +54,16 @@ func (s *FlowSupervisor) run(ctx context.Context, actor *lifecycle.Actor) error 
 			id := children.Add(flow)
 			if !actor.Go("flow-watch", func(ctx context.Context) {
 				<-flow.Done()
+				err := flow.Wait()
+				var panicErr *lifecycle.PanicError
+				if errors.As(err, &panicErr) {
+					// A nested copier/datagram panic is a supervised fatal event,
+					// not an ordinary per-flow dial/copy failure.
+					panic(err)
+				}
+				if err != nil {
+					log.Debugf("[FLOW] %s stopped: %v", Target(flow.id), err)
+				}
 				select {
 				case s.finished <- flowDoneEvent{id: id}:
 				case <-ctx.Done():

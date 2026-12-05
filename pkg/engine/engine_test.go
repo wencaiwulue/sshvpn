@@ -679,12 +679,21 @@ func TestEnginePreparePanicAfterSSHAcquisitionClosesClient(t *testing.T) {
 type trackingLinkEndpoint struct {
 	stack.LinkEndpoint
 	closed    chan struct{}
+	waited    chan struct{}
 	closeOnce sync.Once
+	waitOnce  sync.Once
 }
 
 func (l *trackingLinkEndpoint) Close() {
 	l.closeOnce.Do(func() { close(l.closed) })
 	l.LinkEndpoint.Close()
+}
+
+func (l *trackingLinkEndpoint) Wait() {
+	l.LinkEndpoint.Wait()
+	if l.waited != nil {
+		l.waitOnce.Do(func() { close(l.waited) })
+	}
 }
 
 func TestEngineStartPanicAfterPartialDataPlaneClosesResources(t *testing.T) {
@@ -738,9 +747,10 @@ func TestEngineStackConstructorPanicClosesPartialRuntime(t *testing.T) {
 	oldNewGVisorStack, oldNewTunEndpoint := newGVisorStack, newTunEndpoint
 	t.Cleanup(func() { newGVisorStack, newTunEndpoint = oldNewGVisorStack, oldNewTunEndpoint })
 	linkClosed := make(chan struct{})
+	linkWaited := make(chan struct{})
 	newTunEndpoint = func(ctx context.Context, conn net.Conn, mtu uint32) (stack.LinkEndpoint, <-chan struct{}) {
 		link, dead := oldNewTunEndpoint(ctx, conn, mtu)
-		return &trackingLinkEndpoint{LinkEndpoint: link, closed: linkClosed}, dead
+		return &trackingLinkEndpoint{LinkEndpoint: link, closed: linkClosed, waited: linkWaited}, dead
 	}
 	newGVisorStack = func(stack.Options) *stack.Stack { panic("stack constructor boom") }
 
@@ -763,6 +773,11 @@ func TestEngineStackConstructorPanicClosesPartialRuntime(t *testing.T) {
 	case <-e.Done():
 	default:
 		t.Fatal("stack constructor panic did not reach terminal Done")
+	}
+	select {
+	case <-linkWaited:
+	default:
+		t.Fatal("Done fired before the pre-Attach TUN actor was joined")
 	}
 	if !errors.As(e.Wait(), &panicErr) || !strings.Contains(e.Wait().Error(), "stack constructor boom") {
 		t.Fatalf("Wait = %v, want stable stack constructor panic", e.Wait())

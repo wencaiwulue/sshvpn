@@ -114,6 +114,63 @@ func (h *captureHook) waitUntil(substr string, timeout time.Duration) (string, b
 	}
 }
 
+func TestTunEndpointCloseBeforeAttachJoinsActor(t *testing.T) {
+	conn := newErrConn()
+	link, _ := NewTunEndpoint(context.Background(), conn, 1500)
+	ep := link.(*tunEndpoint)
+	t.Cleanup(func() {
+		ep.Close()
+		_ = conn.Close()
+		ep.Wait()
+	})
+
+	liveWait := make(chan struct{})
+	go func() {
+		ep.Wait()
+		close(liveWait)
+	}()
+	select {
+	case <-liveWait:
+	case <-time.After(time.Second):
+		t.Fatal("Wait blocked for a live never-attached endpoint")
+	}
+
+	releaseWorker := make(chan struct{})
+	workerExited := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseWorker) }) }
+	defer release()
+	if !ep.actor.Go("test-pre-attach-worker", func(ctx context.Context) {
+		<-ctx.Done()
+		<-releaseWorker
+		close(workerExited)
+	}) {
+		t.Fatal("could not install pre-Attach worker")
+	}
+	ep.Close()
+	waited := make(chan struct{})
+	go func() {
+		ep.Wait()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("Wait returned before the closed pre-Attach actor exited")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-waited:
+	case <-time.After(time.Second):
+		t.Fatal("Wait did not join the closed pre-Attach actor")
+	}
+	select {
+	case <-workerExited:
+	default:
+		t.Fatal("Wait returned before the pre-Attach worker exited")
+	}
+}
+
 func TestTunEndpointWaitJoinsBothPumps(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

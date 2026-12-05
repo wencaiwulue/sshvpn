@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"net"
+	"sync"
 	"time"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -23,6 +25,12 @@ var v6ProbeTargets = []string{
 // immediately; a silently-dropped path costs one timeout.
 const v6ProbeTimeout = 4 * time.Second
 
+// ipv6Dial is the probe's network boundary, kept separate so tests can prove
+// that a canceled loser has actually returned before the probe returns.
+var ipv6Dial = func(ctx context.Context, client *gossh.Client, network, target string) (net.Conn, error) {
+	return client.DialContext(ctx, network, target)
+}
+
 // probeRemoteIPv6 reports whether the SSH server has working IPv6
 // connectivity, measured by dialing public v6 targets through the SSH
 // connection itself. The two dials run CONCURRENTLY and the first success
@@ -33,22 +41,35 @@ func probeRemoteIPv6(ctx context.Context, client *gossh.Client) bool {
 	defer cancel()
 
 	results := make(chan bool, len(v6ProbeTargets))
+	var workers sync.WaitGroup
 	for _, target := range v6ProbeTargets {
+		workers.Add(1)
 		go func(target string) {
+			defer workers.Done()
+			result := false
+			defer func() {
+				if recover() != nil {
+					result = false
+				}
+				results <- result
+			}()
 			dctx, dcancel := context.WithTimeout(ctx, v6ProbeTimeout)
-			conn, err := client.DialContext(dctx, "tcp6", target)
-			dcancel()
-			results <- err == nil
+			defer dcancel()
+			conn, err := ipv6Dial(dctx, client, "tcp6", target)
+			result = err == nil
 			if err == nil {
 				_ = conn.Close()
 			}
 		}(target)
 	}
 
+	connected := false
 	for range v6ProbeTargets {
 		if <-results {
-			return true // cancels the in-flight dial via defer cancel()
+			connected = true
+			cancel()
 		}
 	}
-	return false
+	workers.Wait()
+	return connected
 }

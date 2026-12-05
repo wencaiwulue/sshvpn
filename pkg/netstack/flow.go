@@ -2,6 +2,7 @@ package netstack
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 
@@ -80,15 +81,22 @@ func (f *flowActor) run(ctx context.Context, actor *lifecycle.Actor) error {
 	relayed := make(chan struct{}, 1)
 	if !actor.Go("flow-relay", func(context.Context) {
 		defer func() { relayed <- struct{}{} }()
+		var err error
 		switch f.proto {
 		case ProtoTCP:
-			pipe(f.local, remote)
+			err = pipe(f.local, remote)
 		case ProtoUDP:
 			local, ok := f.local.(*gonet.UDPConn)
 			if !ok {
 				return
 			}
-			serveUDPConn(local, remote, f.onAnswer)
+			err = serveUDPConn(local, remote, f.onAnswer)
+		}
+		var panicErr *lifecycle.PanicError
+		if errors.As(err, &panicErr) {
+			// Re-panic inside the tracked relay worker so Actor records the
+			// nested PanicError as fatal and cancels the owning flow.
+			panic(err)
 		}
 	}) {
 		return net.ErrClosed

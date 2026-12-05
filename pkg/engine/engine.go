@@ -49,6 +49,7 @@ var (
 		return ssh.RemoteRun(client, command, env)
 	}
 	openTunnel = netstack.DialTunnel
+	newRouter  = NewRouter
 	// probeV6 is a test seam for the IPv6 connectivity probe.
 	probeV6 = probeRemoteIPv6
 )
@@ -88,6 +89,11 @@ type engineState struct {
 	prepared  preparedTransport
 	runtime   Runtime
 	dataPlane *dataPlane
+
+	prepareOutcomes <-chan prepareOutcome
+	prepareDone     <-chan struct{}
+	startOutcomes   <-chan startOutcome
+	startDone       <-chan struct{}
 }
 
 // Engine is the root supervisor for one terminal VPN session. The first Start
@@ -146,6 +152,9 @@ func (e *Engine) Prepare(ctx context.Context, cfg Config, protector SocketProtec
 	}
 	select {
 	case result := <-command.result:
+		if result.err != nil {
+			<-e.actor.Done()
+		}
 		return result.info, result.err
 	case <-e.actor.Done():
 		select {
@@ -215,9 +224,11 @@ func (e *Engine) Done() <-chan struct{} { return e.actor.Done() }
 
 func (e *Engine) run(ctx context.Context, actor *lifecycle.Actor) error {
 	state := engineState{phase: "New"}
-	prepared := make(chan prepareOutcome)
-	started := make(chan startOutcome)
-	var tunnelDead, linkDead <-chan struct{}
+	prepared := make(chan prepareOutcome, 1)
+	started := make(chan startOutcome, 1)
+	state.prepareOutcomes = prepared
+	state.startOutcomes = started
+	var tunnelDead, linkDead, flowsDone <-chan struct{}
 
 	for {
 		select {
@@ -234,19 +245,16 @@ func (e *Engine) run(ctx context.Context, actor *lifecycle.Actor) error {
 				continue
 			}
 			state.phase = "Preparing"
+			prepareDone := make(chan struct{})
+			state.prepareDone = prepareDone
 			actor.Go("prepare", func(workerCtx context.Context) {
+				defer close(prepareDone)
 				workerCtx, cancel := context.WithCancel(workerCtx)
 				stop := context.AfterFunc(command.ctx, cancel)
 				defer stop()
 				defer cancel()
 				result, err := prepareTransport(workerCtx, command.cfg, command.protector)
-				select {
-				case prepared <- prepareOutcome{command: command, prepared: result, err: err}:
-				case <-workerCtx.Done():
-					if result.transport != nil {
-						_ = result.transport.Close()
-					}
-				}
+				prepared <- prepareOutcome{command: command, prepared: result, err: err}
 			})
 
 		case outcome := <-prepared:
@@ -255,15 +263,16 @@ func (e *Engine) run(ctx context.Context, actor *lifecycle.Actor) error {
 				if err == nil {
 					err = outcome.command.ctx.Err()
 				}
-				if outcome.prepared.transport != nil {
-					_ = outcome.prepared.transport.Close()
-				}
-				outcome.command.result <- prepareResult{err: err}
-				return state.shutdown(err)
+				state.prepared = outcome.prepared
+				result := state.shutdown(err)
+				outcome.command.result <- prepareResult{err: result}
+				return result
 			}
 			if outcome.err != nil {
-				outcome.command.result <- prepareResult{err: outcome.err}
-				return state.shutdown(outcome.err)
+				state.prepared = outcome.prepared
+				result := state.shutdown(outcome.err)
+				outcome.command.result <- prepareResult{err: result}
+				return result
 			}
 			state.prepared = outcome.prepared
 			state.phase = "Prepared"
@@ -284,47 +293,106 @@ func (e *Engine) run(ctx context.Context, actor *lifecycle.Actor) error {
 				return state.shutdown(err)
 			}
 			state.phase = "Starting"
+			startDone := make(chan struct{})
+			state.startDone = startDone
 			runtimeSnapshot := state.runtime
 			transportSnapshot := state.prepared
 			actor.Go("start", func(workerCtx context.Context) {
+				defer close(startDone)
 				plane, err := newDataPlane(workerCtx, runtimeSnapshot, transportSnapshot)
-				select {
-				case started <- startOutcome{command: command, dataPlane: plane, err: err}:
-				case <-workerCtx.Done():
-					plane.closeStack()
-					_ = plane.closeFlows()
-					plane.wait()
-				}
+				started <- startOutcome{command: command, dataPlane: plane, err: err}
 			})
 
 		case outcome := <-started:
 			state.dataPlane = outcome.dataPlane
 			if ctx.Err() != nil {
-				outcome.command.result <- ctx.Err()
-				return state.shutdown(ctx.Err())
+				result := state.shutdown(ctx.Err())
+				outcome.command.result <- result
+				return result
 			}
 			if outcome.err != nil {
-				outcome.command.result <- outcome.err
-				return state.shutdown(outcome.err)
+				result := state.shutdown(outcome.err)
+				outcome.command.result <- result
+				return result
 			}
 			state.phase = "Running"
 			linkDead = state.dataPlane.runtime.linkDead
+			if state.dataPlane.flows != nil {
+				flowsDone = state.dataPlane.flows.Done()
+			}
 			outcome.command.result <- nil
 
 		case <-tunnelDead:
-			return state.shutdown(errors.New("tunnel closed"))
+			return state.shutdownChild(ctx, errors.New("tunnel closed"))
 		case <-linkDead:
-			result := state.shutdown(errors.New("link closed"))
-			if endpoint, ok := state.dataPlane.runtime.link.(interface{ TerminalError() error }); ok {
-				result = errors.Join(result, endpoint.TerminalError())
+			return state.shutdownLink(ctx)
+		case <-flowsDone:
+			if ctx.Err() != nil {
+				return state.shutdown(nil)
 			}
-			return result
+			err := state.dataPlane.flows.Close()
+			if err == nil {
+				err = errors.New("flow supervisor closed")
+			}
+			return state.shutdown(err)
 		}
 	}
 }
 
-// shutdown is confined to the Engine event loop. TUN is closed before waiting
-// for link pumps so a read blocked in the TUN driver is guaranteed to unblock.
+func (s *engineState) shutdownChild(ctx context.Context, cause error) error {
+	if ctx.Err() != nil {
+		return s.shutdown(nil)
+	}
+	return s.shutdown(cause)
+}
+
+func (s *engineState) shutdownLink(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return s.shutdown(nil)
+	}
+	result := s.shutdown(errors.New("link closed"))
+	if endpoint, ok := s.dataPlane.runtime.link.(interface{ TerminalError() error }); ok {
+		result = errors.Join(result, endpoint.TerminalError())
+	}
+	return result
+}
+
+// closePendingPrepare takes ownership of an outcome that won its buffered
+// handoff while the event loop was shutting down. Its cleanup errors are part
+// of the same terminal result as outcomes consumed by the event loop.
+func (s *engineState) closePendingPrepare() error {
+	if s.prepareOutcomes == nil {
+		return nil
+	}
+	select {
+	case outcome := <-s.prepareOutcomes:
+		if outcome.prepared.transport != nil {
+			return outcome.prepared.transport.Close()
+		}
+	default:
+	}
+	return nil
+}
+
+func (s *engineState) closePendingStart() error {
+	if s.startOutcomes == nil {
+		return nil
+	}
+	select {
+	case outcome := <-s.startOutcomes:
+		outcome.dataPlane.closeStack()
+		err := outcome.dataPlane.closeFlows()
+		outcome.dataPlane.wait()
+		return err
+	default:
+	}
+	return nil
+}
+
+// shutdown is confined to the Engine event loop. Transport and TUN unblockers
+// are closed before joining either operation or link workers. Buffered
+// outcomes transfer ownership even when cancellation wins the event-loop
+// select, so no worker-local cleanup error is discarded.
 func (s *engineState) shutdown(cause error) error {
 	var cleanup error
 	if s.dataPlane != nil {
@@ -337,6 +405,16 @@ func (s *engineState) shutdown(cause error) error {
 		cleanup = errors.Join(cleanup, s.dataPlane.closeFlows())
 	}
 	cleanup = errors.Join(cleanup, closeRuntime(s.runtime))
+	cleanup = errors.Join(cleanup, s.closePendingPrepare())
+	cleanup = errors.Join(cleanup, s.closePendingStart())
+	if s.prepareDone != nil {
+		<-s.prepareDone
+	}
+	if s.startDone != nil {
+		<-s.startDone
+	}
+	cleanup = errors.Join(cleanup, s.closePendingPrepare())
+	cleanup = errors.Join(cleanup, s.closePendingStart())
 	if s.dataPlane != nil {
 		s.dataPlane.wait()
 	}

@@ -94,9 +94,6 @@ type Engine struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-
-	eventsMu sync.Mutex
-	events   *lifecycle.Actor
 }
 
 // NewEngine is the gomobile constructor. The created context scopes the
@@ -226,24 +223,24 @@ func (e *Engine) Start(fd int32, mtu int32, l EventListener) error {
 	if err != nil {
 		return err
 	}
-	e.eventsMu.Lock()
-	defer e.eventsMu.Unlock()
 	if err := e.eng.Start(engine.Runtime{TUN: conn}); err != nil {
 		if errors.Is(err, engine.ErrAlreadyStarted) {
 			return errors.Join(err, conn.Close())
 		}
 		return err
 	}
-	e.startEventsLocked(l)
+	e.startEvents(l)
 	return nil
 }
 
-// startEventsLocked publishes the event actor while eventsMu excludes Stop.
-func (e *Engine) startEventsLocked(listener EventListener) {
+// startEvents serializes listener publication and publishes OnConnected before
+// Start returns. Stop deliberately does not join this actor: listener callbacks
+// are allowed to call Stop synchronously.
+func (e *Engine) startEvents(listener EventListener) {
 	// Publish OnConnected before Start returns. The inner defer releases Start
 	// even if a listener panics; the event Actor retains panic recovery.
 	connected := make(chan struct{})
-	e.events = lifecycle.Start(context.Background(), "mobile-events", func(context.Context, *lifecycle.Actor) error {
+	lifecycle.Start(context.Background(), "mobile-events", func(context.Context, *lifecycle.Actor) error {
 		func() {
 			defer close(connected)
 			if listener != nil {
@@ -263,18 +260,12 @@ func (e *Engine) startEventsLocked(listener EventListener) {
 	<-connected
 }
 
-// Stop synchronously terminates the session, joins core teardown, and waits
-// for the serialized event actor to publish its terminal callback.
+// Stop synchronously terminates the session through core Close/Done. Event
+// delivery remains serialized, but Stop does not wait for arbitrary listener
+// code, so both listener callbacks may call Stop without self-deadlocking.
 func (e *Engine) Stop() error {
 	e.cancel()
-	result := e.eng.Close()
-	e.eventsMu.Lock()
-	events := e.events
-	e.eventsMu.Unlock()
-	if events != nil {
-		result = errors.Join(result, events.Wait())
-	}
-	return result
+	return e.eng.Close()
 }
 
 // GetLogs returns the last ringSize log lines (engine + app via logrus).

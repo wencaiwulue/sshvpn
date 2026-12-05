@@ -72,7 +72,11 @@ func TestFlowSupervisorDoneIsNonNil(t *testing.T) {
 	if err := supervisor.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	<-supervisor.Done()
+	select {
+	case <-supervisor.Done():
+	case <-time.After(time.Second):
+		t.Fatal("Close did not close Done")
+	}
 }
 
 func TestFlowSupervisorRepeatedClose(t *testing.T) {
@@ -83,7 +87,11 @@ func TestFlowSupervisorRepeatedClose(t *testing.T) {
 			t.Fatalf("Close call %d: %v", call, err)
 		}
 	}
-	<-supervisor.Done()
+	select {
+	case <-supervisor.Done():
+	case <-time.After(time.Second):
+		t.Fatal("Close did not close Done")
+	}
 }
 
 func TestFlowSupervisorConcurrentClose(t *testing.T) {

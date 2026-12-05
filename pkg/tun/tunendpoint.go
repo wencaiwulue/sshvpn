@@ -30,11 +30,12 @@ const packetDropLogInterval = 10 * time.Second
 
 // tunEndpoint /Users/naison/go/pkg/mod/gvisor.dev/gvisor@v0.0.0-20220422052705-39790bd3a15a/pkg/tcpip/link/tun/device.go:122
 type tunEndpoint struct {
-	tun      net.Conn
-	once     sync.Once
-	attached atomic.Bool
-	actor    *lifecycle.Actor
-	endpoint *channel.Endpoint
+	tun            net.Conn
+	once           sync.Once
+	attached       atomic.Bool
+	closeRequested atomic.Bool
+	actor          *lifecycle.Actor
+	endpoint       *channel.Endpoint
 	// mtu is the caller-configured link MTU (engine Config.MTU / the
 	// VpnService MTU on Android), NOT a fixed constant: gVisor sizes its
 	// segments from MTU(), and frames larger than the real device MTU are
@@ -270,7 +271,7 @@ func (e *tunEndpoint) IsAttached() bool {
 // Wait will not block if the endpoint hasn't started any goroutines
 // yet, even if it might later.
 func (e *tunEndpoint) Wait() {
-	if e.attached.Load() {
+	if e.attached.Load() || e.closeRequested.Load() {
 		_ = e.actor.Wait()
 	}
 }
@@ -278,7 +279,7 @@ func (e *tunEndpoint) Wait() {
 // TerminalError returns a worker panic after the endpoint's pumps have exited.
 // Normal cancellation returns nil.
 func (e *tunEndpoint) TerminalError() error {
-	if !e.attached.Load() {
+	if !e.attached.Load() && !e.closeRequested.Load() {
 		return nil
 	}
 	return e.actor.Wait()
@@ -317,6 +318,7 @@ func (e *tunEndpoint) SetLinkAddress(addr tcpip.LinkAddress) {
 // Close closes the endpoint and cancels both pumps. The TUN connection is
 // owned by the engine's shutdown sequence and is deliberately not closed here.
 func (e *tunEndpoint) Close() {
+	e.closeRequested.Store(true)
 	e.endpoint.Close()
 	e.actor.Cancel()
 }

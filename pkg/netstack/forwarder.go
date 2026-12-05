@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"github.com/wencaiwulue/sship/internal/lifecycle"
 )
 
 const udpIdleTimeoutDefault = 60 * time.Second
@@ -222,13 +225,19 @@ func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, d
 
 // serveUDPConn pipes a gVisor UDP endpoint against a remote conn. Direct
 // connections pass datagrams natively; tunnel connections use framing.
-func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
+func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) (result error) {
 	packetConn := isPacketConn(remote)
 	remote = newIdleConn(remote)
 	var workers sync.WaitGroup
+	var localReaderErr error
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
+		defer func() {
+			if value := recover(); value != nil {
+				localReaderErr = &lifecycle.PanicError{Worker: "udp-local-reader", Value: value, Stack: debug.Stack()}
+			}
+		}()
 		defer remote.Close()
 		bufp := flowBufPool.Get().(*[]byte)
 		defer flowBufPool.Put(bufp)
@@ -253,6 +262,7 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 		_ = conn.Close()
 		_ = remote.Close()
 		workers.Wait()
+		result = errors.Join(result, localReaderErr)
 	}()
 
 	var buf []byte
