@@ -149,6 +149,34 @@ func (l *recordingListener) snapshot() []string {
 	return append([]string(nil), l.events...)
 }
 
+func TestEngineEventsAreOrderedAndTerminal(t *testing.T) {
+	oldNewFileConn := newFileConn
+	t.Cleanup(func() { newFileConn = oldNewFileConn })
+	left, right := net.Pipe()
+	t.Cleanup(func() { _ = right.Close() })
+	newFileConn = func(int, int) (net.Conn, error) { return left, nil }
+	coreEngine := &fakeCoreEngine{done: make(chan struct{})}
+	e := NewEngine()
+	e.eng = coreEngine
+	listener := &recordingListener{disconnected: make(chan struct{})}
+	if err := e.Start(7, 1500, listener); err != nil {
+		t.Fatal(err)
+	}
+	if got := listener.snapshot(); len(got) != 1 || got[0] != "connected" {
+		t.Fatalf("events before Done = %v", got)
+	}
+	close(coreEngine.done)
+	select {
+	case <-listener.disconnected:
+	case <-time.After(time.Second):
+		t.Fatal("OnDisconnected did not follow Done")
+	}
+	got := listener.snapshot()
+	if len(got) != 2 || got[0] != "connected" || got[1] != "disconnected" {
+		t.Fatalf("event order = %v", got)
+	}
+}
+
 func TestEngineStopWaitsForConcurrentStartEventRegistration(t *testing.T) {
 	original := newFileConn
 	t.Cleanup(func() { newFileConn = original })
@@ -204,6 +232,43 @@ func TestEngineStopWaitsForConcurrentStartEventRegistration(t *testing.T) {
 	}
 	if tracked.closes != 1 {
 		t.Fatalf("conn Close calls = %d, want 1", tracked.closes)
+	}
+}
+
+func TestEngineStopWaitsForCoreClose(t *testing.T) {
+	coreEngine := &fakeCoreEngine{done: make(chan struct{})}
+	e := NewEngine()
+	e.eng = coreEngine
+	coreEngine.closeStarted = make(chan struct{})
+	coreEngine.closeRelease = make(chan struct{})
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.Stop() }()
+	<-coreEngine.closeStarted
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned before core Close")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(coreEngine.closeRelease)
+	if err := <-stopped; err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
+func TestEngineStopConcurrent(t *testing.T) {
+	coreEngine := &fakeCoreEngine{done: make(chan struct{})}
+	e := NewEngine()
+	e.eng = coreEngine
+	results := make(chan error, 2)
+	go func() { results <- e.Stop() }()
+	go func() { results <- e.Stop() }()
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	}
+	if got := coreEngine.closeCalls.Load(); got != 1 {
+		t.Fatalf("core Close calls = %d, want 1", got)
 	}
 }
 
@@ -321,7 +386,7 @@ type fakeCoreEngine struct {
 	prepared     bool
 	started      bool
 	closed       bool
-	closeCalls   int
+	closeCalls   atomic.Int32
 	duplicateErr error
 	done         chan struct{}
 	closeOnce    sync.Once
@@ -330,6 +395,7 @@ type fakeCoreEngine struct {
 	startStarted chan struct{}
 	startRelease chan struct{}
 	closeStarted chan struct{}
+	closeRelease chan struct{}
 }
 
 func (f *fakeCoreEngine) Prepare(_ context.Context, cfg core.Config, _ core.SocketProtector) (core.Info, error) {
@@ -369,8 +435,11 @@ func (f *fakeCoreEngine) Close() error {
 		if f.closeStarted != nil {
 			close(f.closeStarted)
 		}
+		if f.closeRelease != nil {
+			<-f.closeRelease
+		}
 		f.closed = true
-		f.closeCalls++
+		f.closeCalls.Add(1)
 		if f.runtime.TUN != nil {
 			_ = f.runtime.TUN.Close()
 		}
@@ -400,7 +469,7 @@ func TestDuplicatePrepareKeepsOriginalSessionUsable(t *testing.T) {
 	if _, err := e.Prepare(cfg, nil); !errors.Is(err, core.ErrAlreadyPrepared) {
 		t.Fatalf("duplicate Prepare error = %v, want ErrAlreadyPrepared", err)
 	}
-	if coreEngine.closeCalls != 0 {
+	if coreEngine.closeCalls.Load() != 0 {
 		t.Fatal("duplicate Prepare destroyed the original session")
 	}
 	if err := e.Start(7, 1500, nil); err != nil {

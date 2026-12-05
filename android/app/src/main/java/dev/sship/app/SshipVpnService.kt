@@ -158,18 +158,19 @@ class SshipVpnService : VpnService() {
     }
 
     /** Runs only on the service's confined dispatcher. */
-    private fun replaceConnectCycle(p: Profile) {
+    private suspend fun replaceConnectCycle(p: Profile) {
         // A new connect intent (profile switch, manual retry after Failed, or
         // always-on restart) supersedes whatever cycle is running.
         connectJob?.cancel()
-        teardown()
         val generation = ++connectGeneration
+        teardown()
+        if (generation != connectGeneration) return
         profile = p
         connectJob = scope.launch { connectWithRetry(p, generation, resumed = false) }
     }
 
     /** End a malformed-intent cycle without crashing or retrying stale data. */
-    private fun failConnect(reason: String) {
+    private suspend fun failConnect(reason: String) {
         connectJob?.cancel()
         connectGeneration++
         profile = null
@@ -181,7 +182,7 @@ class SshipVpnService : VpnService() {
     }
 
     /** Runs only on the service's confined dispatcher. */
-    private fun disconnect() {
+    private suspend fun disconnect() {
         Mobile.addLog("app: disconnect requested")
         connectJob?.cancel()
         connectGeneration++
@@ -320,7 +321,8 @@ class SshipVpnService : VpnService() {
             fd = builder.establish() ?: run {
                 // Permission denied: no fd exists, but the SSH session the
                 // prepare phase opened must be released too.
-                eng.stop()
+                if (engine === eng) engine = null
+                stopEngine(eng)
                 return VpnPermissionDeniedException()
             }
             // Transfer the original descriptor to Go before every Start call.
@@ -370,11 +372,11 @@ class SshipVpnService : VpnService() {
      * never entered; a detached descriptor is exclusively owned and closed by
      * Go, including every Go error path.
      */
-    private fun cleanupFailedCycle(eng: Engine, fd: ParcelFileDescriptor?) {
+    private suspend fun cleanupFailedCycle(eng: Engine, fd: ParcelFileDescriptor?) {
         // Idempotent: cancels the session context (aborts an in-flight
         // dial) and releases partially-prepared SSH/tunnel resources.
-        eng.stop()
         if (engine === eng) engine = null
+        stopEngine(eng)
         runCatching { fd?.close() }
     }
 
@@ -400,10 +402,19 @@ class SshipVpnService : VpnService() {
         connectWithRetry(p, generation, resumed = true)
     }
 
+    private suspend fun stopEngine(target: Engine?) {
+        if (target == null) return
+        withContext(Dispatchers.IO) {
+            runCatching { target.stop() }
+                .onFailure { Mobile.addLog("app: stop failed: ${it.message}") }
+        }
+    }
+
     /** Stop the active engine. Go exclusively owns and closes a detached fd. */
-    private fun teardown() {
-        engine?.stop()
+    private suspend fun teardown() {
+        val old = engine
         engine = null
+        stopEngine(old)
     }
 
     private fun mobileConfig(p: Profile): MobileConfig = MobileConfig().apply {

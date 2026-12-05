@@ -240,10 +240,16 @@ func (e *Engine) Start(fd int32, mtu int32, l EventListener) error {
 
 // startEventsLocked publishes the event actor while eventsMu excludes Stop.
 func (e *Engine) startEventsLocked(listener EventListener) {
+	// Publish OnConnected before Start returns. The inner defer releases Start
+	// even if a listener panics; the event Actor retains panic recovery.
+	connected := make(chan struct{})
 	e.events = lifecycle.Start(context.Background(), "mobile-events", func(context.Context, *lifecycle.Actor) error {
-		if listener != nil {
-			listener.OnConnected()
-		}
+		func() {
+			defer close(connected)
+			if listener != nil {
+				listener.OnConnected()
+			}
+		}()
 		<-e.eng.Done()
 		if listener != nil {
 			reason := "stopped"
@@ -254,6 +260,7 @@ func (e *Engine) startEventsLocked(listener EventListener) {
 		}
 		return nil
 	})
+	<-connected
 }
 
 // Stop synchronously terminates the session, joins core teardown, and waits
