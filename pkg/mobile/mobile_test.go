@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	gossh "golang.org/x/crypto/ssh"
@@ -76,6 +77,128 @@ func TestEngineStartFailureClosesConnExactlyOnce(t *testing.T) {
 	}
 	if tracked.closes != 1 {
 		t.Fatalf("conn closed %d times, want exactly once", tracked.closes)
+	}
+}
+
+func TestEngineRepeatedStartClosesOnlyRejectedConn(t *testing.T) {
+	original := newFileConn
+	t.Cleanup(func() { newFileConn = original })
+	left1, right1 := net.Pipe()
+	left2, right2 := net.Pipe()
+	t.Cleanup(func() { _ = right1.Close(); _ = right2.Close() })
+	first := &closeCountingConn{Conn: left1}
+	second := &closeCountingConn{Conn: left2}
+	calls := 0
+	newFileConn = func(int, int) (net.Conn, error) {
+		calls++
+		if calls == 1 {
+			return first, nil
+		}
+		return second, nil
+	}
+	coreEngine := &fakeCoreEngine{done: make(chan struct{})}
+	e := NewEngine()
+	e.eng = coreEngine
+	t.Cleanup(func() { _ = e.Stop() })
+
+	if err := e.Start(7, 1500, nil); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	if err := e.Start(8, 1500, nil); !errors.Is(err, core.ErrAlreadyStarted) {
+		t.Fatalf("second Start = %v, want ErrAlreadyStarted", err)
+	}
+	if second.closes != 1 {
+		t.Fatalf("rejected conn closed %d times, want exactly once", second.closes)
+	}
+	if first.closes != 0 {
+		t.Fatal("repeated Start closed the live session's conn")
+	}
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if first.closes != 1 || second.closes != 1 {
+		t.Fatalf("Close counts after Stop = first %d, second %d; want 1, 1", first.closes, second.closes)
+	}
+}
+
+type recordingListener struct {
+	mu           sync.Mutex
+	events       []string
+	disconnected chan struct{}
+}
+
+func (l *recordingListener) OnConnected() {
+	l.mu.Lock()
+	l.events = append(l.events, "connected")
+	l.mu.Unlock()
+}
+func (l *recordingListener) OnDisconnected(string) {
+	l.mu.Lock()
+	l.events = append(l.events, "disconnected")
+	l.mu.Unlock()
+	close(l.disconnected)
+}
+func (l *recordingListener) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.events...)
+}
+
+func TestEngineStopWaitsForConcurrentStartEventRegistration(t *testing.T) {
+	original := newFileConn
+	t.Cleanup(func() { newFileConn = original })
+	left, right := net.Pipe()
+	t.Cleanup(func() { _ = right.Close() })
+	tracked := &closeCountingConn{Conn: left}
+	newFileConn = func(int, int) (net.Conn, error) { return tracked, nil }
+	coreEngine := &fakeCoreEngine{
+		done:         make(chan struct{}),
+		startStarted: make(chan struct{}),
+		startRelease: make(chan struct{}),
+		closeStarted: make(chan struct{}),
+	}
+	e := NewEngine()
+	e.eng = coreEngine
+	listener := &recordingListener{disconnected: make(chan struct{})}
+
+	startResult := make(chan error, 1)
+	go func() { startResult <- e.Start(7, 1500, listener) }()
+	<-coreEngine.startStarted
+	stopResult := make(chan error, 1)
+	go func() { stopResult <- e.Stop() }()
+	<-coreEngine.closeStarted
+
+	stopReturned := false
+	var stopErr error
+	select {
+	case stopErr = <-stopResult:
+		stopReturned = true
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(coreEngine.startRelease)
+	if err := <-startResult; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !stopReturned {
+		stopErr = <-stopResult
+	}
+	if stopErr != nil {
+		t.Fatalf("Stop: %v", stopErr)
+	}
+	if stopReturned {
+		t.Fatal("Stop returned before the concurrent Start registered its event actor")
+	}
+	select {
+	case <-listener.disconnected:
+	default:
+		t.Fatal("Stop returned before the event actor published OnDisconnected")
+	}
+	got := listener.snapshot()
+	if len(got) != 2 || got[0] != "connected" || got[1] != "disconnected" {
+		t.Fatalf("event order = %v, want connected then disconnected", got)
+	}
+	if tracked.closes != 1 {
+		t.Fatalf("conn Close calls = %d, want 1", tracked.closes)
 	}
 }
 
@@ -197,6 +320,10 @@ type fakeCoreEngine struct {
 	done         chan struct{}
 	closeOnce    sync.Once
 	waitErr      error
+	runtime      core.Runtime
+	startStarted chan struct{}
+	startRelease chan struct{}
+	closeStarted chan struct{}
 }
 
 func (f *fakeCoreEngine) Prepare(_ context.Context, cfg core.Config, _ core.SocketProtector) (core.Info, error) {
@@ -208,11 +335,21 @@ func (f *fakeCoreEngine) Prepare(_ context.Context, cfg core.Config, _ core.Sock
 	return core.Info{DNSServers: []string{"1.1.1.1"}, RemoteIPv6: true}, nil
 }
 
-func (f *fakeCoreEngine) Start(core.Runtime) error {
+func (f *fakeCoreEngine) Start(runtime core.Runtime) error {
 	if f.closed {
 		return errors.New("Prepare must succeed before Start")
 	}
+	if f.started {
+		return core.ErrAlreadyStarted
+	}
 	f.started = true
+	f.runtime = runtime
+	if f.startStarted != nil {
+		close(f.startStarted)
+	}
+	if f.startRelease != nil {
+		<-f.startRelease
+	}
 	return nil
 }
 
@@ -223,8 +360,14 @@ func (f *fakeCoreEngine) Wait() error {
 }
 func (f *fakeCoreEngine) Close() error {
 	f.closeOnce.Do(func() {
+		if f.closeStarted != nil {
+			close(f.closeStarted)
+		}
 		f.closed = true
 		f.closeCalls++
+		if f.runtime.TUN != nil {
+			_ = f.runtime.TUN.Close()
+		}
 		close(f.done)
 	})
 	return nil

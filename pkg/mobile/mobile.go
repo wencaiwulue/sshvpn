@@ -226,16 +226,20 @@ func (e *Engine) Start(fd int32, mtu int32, l EventListener) error {
 	if err != nil {
 		return err
 	}
+	e.eventsMu.Lock()
+	defer e.eventsMu.Unlock()
 	if err := e.eng.Start(engine.Runtime{TUN: conn}); err != nil {
+		if errors.Is(err, engine.ErrAlreadyStarted) {
+			_ = conn.Close()
+		}
 		return err
 	}
-	e.startEvents(l)
+	e.startEventsLocked(l)
 	return nil
 }
 
-func (e *Engine) startEvents(listener EventListener) {
-	e.eventsMu.Lock()
-	defer e.eventsMu.Unlock()
+// startEventsLocked publishes the event actor while eventsMu excludes Stop.
+func (e *Engine) startEventsLocked(listener EventListener) {
 	e.events = lifecycle.Start(context.Background(), "mobile-events", func(context.Context, *lifecycle.Actor) error {
 		if listener != nil {
 			listener.OnConnected()

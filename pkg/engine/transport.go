@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sync"
 
 	"github.com/hashicorp/yamux"
 	"github.com/miekg/dns"
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/wencaiwulue/sship/internal/lifecycle"
 	"github.com/wencaiwulue/sship/pkg/config"
 	"github.com/wencaiwulue/sship/pkg/netstack"
 	"github.com/wencaiwulue/sship/pkg/serverinstall"
@@ -43,10 +45,17 @@ type preparedTransport struct {
 	mtu       uint32
 }
 
+func newPanicError(worker string, value any) error {
+	return &lifecycle.PanicError{Worker: worker, Value: value, Stack: debug.Stack()}
+}
+
 func prepareTransport(ctx context.Context, cfg Config, protector SocketProtector) (result preparedTransport, err error) {
 	var client *gossh.Client
 	var session *yamux.Session
 	defer func() {
+		if value := recover(); value != nil {
+			err = newPanicError("prepare", value)
+		}
 		if err == nil {
 			return
 		}

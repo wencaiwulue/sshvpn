@@ -16,6 +16,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
 	"github.com/wencaiwulue/sship/internal/lifecycle"
@@ -635,6 +636,85 @@ func TestCloseDuringStartWaitsForWorker(t *testing.T) {
 	}
 	if err := <-started; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Start = %v, want context.Canceled", err)
+	}
+}
+
+func TestEnginePreparePanicAfterSSHAcquisitionClosesClient(t *testing.T) {
+	client, conn := newCloseTrackingSSHClient()
+	oldDial, oldRemoteRun := dialSSHRemote, remoteRun
+	t.Cleanup(func() { dialSSHRemote, remoteRun = oldDial, oldRemoteRun })
+	dialSSHRemote = func(context.Context, *ssh.SshConfig, <-chan struct{}) (*gossh.Client, error) {
+		return client, nil
+	}
+	remoteRun = func(context.Context, *gossh.Client, string, map[string]string) ([]byte, []byte, error) {
+		panic("remote run boom")
+	}
+
+	e := New()
+	_, _ = e.Prepare(context.Background(), Config{}, nil)
+	select {
+	case <-conn.closed:
+	default:
+		t.Fatal("Prepare panic returned before closing the acquired SSH client")
+	}
+	var panicErr *lifecycle.PanicError
+	if !errors.As(e.Wait(), &panicErr) || !strings.Contains(e.Wait().Error(), "remote run boom") {
+		t.Fatalf("Wait = %v, want original remoteRun panic", e.Wait())
+	}
+}
+
+type trackingLinkEndpoint struct {
+	stack.LinkEndpoint
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (l *trackingLinkEndpoint) Close() {
+	l.closeOnce.Do(func() { close(l.closed) })
+	l.LinkEndpoint.Close()
+}
+
+func TestEngineStartPanicAfterPartialDataPlaneClosesResources(t *testing.T) {
+	e := prepareTestEngine(t, Config{})
+	oldSetHandlers := setDataPlaneHandlers
+	t.Cleanup(func() { setDataPlaneHandlers = oldSetHandlers })
+	var partial *dataPlane
+	linkClosed := make(chan struct{})
+	setDataPlaneHandlers = func(plane *dataPlane) {
+		plane.runtime.link = &trackingLinkEndpoint{LinkEndpoint: plane.runtime.link, closed: linkClosed}
+		partial = plane
+		panic("start boom")
+	}
+	conn := newDeadConn()
+	guard := &recordingGuard{}
+	err := e.Start(Runtime{TUN: conn, Network: guard})
+	var panicErr *lifecycle.PanicError
+	if !errors.As(err, &panicErr) || !strings.Contains(err.Error(), "start boom") {
+		t.Fatalf("Start = %v, want original data-plane panic", err)
+	}
+	if partial == nil || partial.runtime == nil || partial.runtime.stack == nil || partial.flows == nil {
+		t.Fatal("panic fixture did not construct a partial data plane")
+	}
+	if !conn.isClosed() || guard.restores.Load() != 1 {
+		t.Fatal("Start panic did not consume Runtime")
+	}
+	select {
+	case <-linkClosed:
+	default:
+		t.Fatal("Start returned before the partial TUN link closed")
+	}
+	select {
+	case <-partial.flows.Done():
+	default:
+		t.Fatal("Start returned before the partial FlowSupervisor stopped")
+	}
+	select {
+	case <-e.Done():
+	default:
+		t.Fatal("Start panic did not reach terminal Done")
+	}
+	if !errors.As(e.Wait(), &panicErr) || !strings.Contains(e.Wait().Error(), "start boom") {
+		t.Fatalf("Wait = %v, want stable data-plane panic", e.Wait())
 	}
 }
 

@@ -65,9 +65,18 @@ func (d *dataPlane) wait() {
 	}
 }
 
-func newDataPlane(ctx context.Context, runtime Runtime, prepared preparedTransport) (*dataPlane, error) {
-	plane := &dataPlane{}
-	var err error
+var setDataPlaneHandlers = func(plane *dataPlane) {
+	plane.runtime.stack.SetTransportProtocolHandler(tcp.ProtocolNumber, plane.flows.TCPForwarder(plane.runtime.stack))
+	plane.runtime.stack.SetTransportProtocolHandler(udp.ProtocolNumber, plane.flows.UDPForwarder(plane.runtime.stack))
+}
+
+func newDataPlane(ctx context.Context, runtime Runtime, prepared preparedTransport) (plane *dataPlane, err error) {
+	plane = &dataPlane{}
+	defer func() {
+		if value := recover(); value != nil {
+			err = newPanicError("start", value)
+		}
+	}()
 	plane.runtime, err = newStackRuntime(ctx, runtime.TUN, prepared.mtu)
 	if err != nil {
 		return plane, err
@@ -79,7 +88,6 @@ func newDataPlane(ctx context.Context, runtime Runtime, prepared preparedTranspo
 		return prepared.transport.session.Open()
 	})
 	plane.flows = netstack.NewFlowSupervisor(ctx, prepared.router, tunnel, prepared.direct, runtime.OnDNSAnswer)
-	plane.runtime.stack.SetTransportProtocolHandler(tcp.ProtocolNumber, plane.flows.TCPForwarder(plane.runtime.stack))
-	plane.runtime.stack.SetTransportProtocolHandler(udp.ProtocolNumber, plane.flows.UDPForwarder(plane.runtime.stack))
+	setDataPlaneHandlers(plane)
 	return plane, nil
 }
