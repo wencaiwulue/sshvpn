@@ -76,3 +76,14 @@ func joinRing() string {
 	}
 	return string(out)
 }
+
+// SetLogLevel adjusts the capture verbosity at runtime (0=debug, 1=info,
+// 2=warn, 3=error). The Logs page calls it when the user picks a level, so
+// selection controls BOTH what gets captured and what gets displayed.
+func SetLogLevel(level int32) {
+	levels := []log.Level{log.DebugLevel, log.InfoLevel, log.WarnLevel, log.ErrorLevel}
+	if level < 0 || level >= int32(len(levels)) {
+		return
+	}
+	log.SetLevel(levels[level])
+}
