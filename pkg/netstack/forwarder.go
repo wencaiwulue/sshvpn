@@ -153,7 +153,9 @@ func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) fun
 			_ = conn.Close()
 			return
 		}
-		pipe(conn, remote)
+		if err := pipe(conn, remote); err != nil {
+			log.Debugf("[TUN-TCP] relay %s: %v", target, err)
+		}
 	}).HandlePacket
 }
 
@@ -191,7 +193,9 @@ func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onA
 				_ = conn.Close()
 				return
 			}
-			serveUDPConn(conn, remote, onAnswer)
+			if err := serveUDPConn(conn, remote, onAnswer); err != nil {
+				log.Debugf("[TUN-UDP] relay %s: %v", Target(id), err)
+			}
 		}()
 		return true
 	}).HandlePacket

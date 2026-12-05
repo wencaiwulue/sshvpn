@@ -48,7 +48,9 @@ func HandleTCPStream(stream net.Conn, id stack.TransportEndpointID) {
 		return
 	}
 	defer remote.Close()
-	pipe(stream, remote)
+	if err := pipe(stream, remote); err != nil {
+		log.Debugf("[SRV-TCP] relay %s: %v", Target(id), err)
+	}
 }
 
 // HandleUDPStream dials the UDP target and pipes datagrams (framed on the

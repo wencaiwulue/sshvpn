@@ -26,8 +26,10 @@ func TestDNSGuardRestoreIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(guard.Restore(), want) || !errors.Is(guard.Restore(), want) {
-		t.Fatal("Restore did not preserve its stable error")
+	firstRestore := guard.Restore()
+	secondRestore := guard.Restore()
+	if !errors.Is(firstRestore, want) || !errors.Is(secondRestore, want) {
+		t.Fatalf("Restore results = %v, %v; want %v", firstRestore, secondRestore, want)
 	}
 	if appends != 1 || removes != 1 {
 		t.Fatalf("Append/Remove calls = %d/%d, want 1/1", appends, removes)
