@@ -3,6 +3,7 @@ package netstack
 import (
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -63,10 +64,17 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 func handleUDPStream(stream net.Conn, udpConn net.Conn) {
 	remote := newIdleConn(udpConn)
 	stream = newIdleConn(stream)
-	defer remote.Close()
+	var workers sync.WaitGroup
+	defer func() {
+		_ = remote.Close()
+		_ = stream.Close()
+		workers.Wait()
+	}()
 
 	// stream -> udp (framed)
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		// Closing the socket on exit unblocks the remote.Read below when the
 		// tunnel stream dies while the UDP target is idle. The function-level
 		// deferred Close then double-closes harmlessly (net.UDPConn.Close is

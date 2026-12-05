@@ -126,6 +126,37 @@ func TestHandleUDPStreamTerminatesWhenStreamCloses(t *testing.T) {
 	}
 }
 
+func TestHandleUDPStreamJoinsStreamReaderWhenRemoteFails(t *testing.T) {
+	stream, streamPeer := net.Pipe()
+	defer streamPeer.Close()
+	trackedStream := newCloseTrackingConn(stream)
+	reader := &readTrackingConn{Conn: trackedStream, readReturned: make(chan struct{}, 1)}
+	remote, remotePeer := net.Pipe()
+	defer remotePeer.Close()
+	failingRemote := &readErrorConn{Conn: remote, err: errors.New("remote read failed")}
+
+	done := make(chan struct{})
+	go func() {
+		handleUDPStream(reader, failingRemote)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handleUDPStream did not return after the remote read failed")
+	}
+	select {
+	case <-trackedStream.closed:
+	default:
+		t.Fatal("handleUDPStream returned without closing the stream")
+	}
+	select {
+	case <-reader.readReturned:
+	default:
+		t.Fatal("handleUDPStream returned before its stream reader exited")
+	}
+}
+
 func TestHandleTCPStreamDeliversResponseAfterHalfClose(t *testing.T) {
 	target, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

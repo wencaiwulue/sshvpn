@@ -180,20 +180,12 @@ func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, d
 // serveUDPConn pipes a gVisor UDP endpoint against a remote conn. Direct
 // connections pass datagrams natively; tunnel connections use framing.
 func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
-	// Preserve native datagram semantics for direct UDP before wrapping the
-	// conn; tunnel streams retain their length-prefixed framing.
 	packetConn := isPacketConn(remote)
 	remote = newIdleConn(remote)
-	defer conn.Close()
-	defer remote.Close()
+	var workers sync.WaitGroup
+	workers.Add(1)
 	go func() {
-		// Closing the remote socket on exit unblocks the remote.Read below
-		// when the app closes the flow while the remote side is idle: a
-		// direct *net.UDPConn has no deadline and its Read only errors once
-		// the socket is closed — by this defer. The function-level deferred
-		// Close then double-closes harmlessly (net.UDPConn.Close is safe to
-		// call twice; the second call just returns net.ErrClosed). Mirror of
-		// the task-6 fix in handler.go.
+		defer workers.Done()
 		defer remote.Close()
 		bufp := flowBufPool.Get().(*[]byte)
 		defer flowBufPool.Put(bufp)
@@ -203,17 +195,23 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 			if err != nil {
 				return
 			}
-			var werr error
+			var writeErr error
 			if packetConn {
-				_, werr = remote.Write(buf[:n])
+				_, writeErr = remote.Write(buf[:n])
 			} else {
-				werr = WriteDatagram(remote, buf[:n])
+				writeErr = WriteDatagram(remote, buf[:n])
 			}
-			if werr != nil {
+			if writeErr != nil {
 				return
 			}
 		}
 	}()
+	defer func() {
+		_ = conn.Close()
+		_ = remote.Close()
+		workers.Wait()
+	}()
+
 	var buf []byte
 	if packetConn {
 		bufp := flowBufPool.Get().(*[]byte)
@@ -229,11 +227,11 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 			}
 			data = buf[:n]
 		} else {
-			d, err := ReadDatagram(remote)
+			decoded, err := ReadDatagram(remote)
 			if err != nil {
 				return
 			}
-			data = d
+			data = decoded
 		}
 		if onAnswer != nil {
 			onAnswer(data)
