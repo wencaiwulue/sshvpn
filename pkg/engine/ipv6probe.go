@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"time"
@@ -31,32 +32,39 @@ var ipv6Dial = func(ctx context.Context, client *gossh.Client, network, target s
 	return client.DialContext(ctx, network, target)
 }
 
+type ipv6ProbeResult struct {
+	connected bool
+	err       error
+}
+
 // probeRemoteIPv6 reports whether the SSH server has working IPv6
 // connectivity, measured by dialing public v6 targets through the SSH
-// connection itself. The two dials run CONCURRENTLY and the first success
-// wins (cancelling the other), so a healthy server answers in milliseconds
-// and the worst case is a single timeout.
-func probeRemoteIPv6(ctx context.Context, client *gossh.Client) bool {
+// connection itself. Network refusal and timeout are ordinary negative
+// capability results; a probe panic is returned as a terminal PanicError.
+// The two dials run CONCURRENTLY and the first success wins (cancelling the
+// other), and both probe goroutines are joined before returning.
+func probeRemoteIPv6(ctx context.Context, client *gossh.Client) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	results := make(chan bool, len(v6ProbeTargets))
+	results := make(chan ipv6ProbeResult, len(v6ProbeTargets))
 	var workers sync.WaitGroup
 	for _, target := range v6ProbeTargets {
 		workers.Add(1)
 		go func(target string) {
 			defer workers.Done()
-			result := false
+			result := ipv6ProbeResult{}
 			defer func() {
-				if recover() != nil {
-					result = false
+				if value := recover(); value != nil {
+					result.connected = false
+					result.err = newPanicError("ipv6-probe", value)
 				}
 				results <- result
 			}()
 			dctx, dcancel := context.WithTimeout(ctx, v6ProbeTimeout)
 			defer dcancel()
 			conn, err := ipv6Dial(dctx, client, "tcp6", target)
-			result = err == nil
+			result.connected = err == nil
 			if err == nil {
 				_ = conn.Close()
 			}
@@ -64,12 +72,22 @@ func probeRemoteIPv6(ctx context.Context, client *gossh.Client) bool {
 	}
 
 	connected := false
+	var probeErr error
 	for range v6ProbeTargets {
-		if <-results {
+		result := <-results
+		if result.err != nil {
+			probeErr = errors.Join(probeErr, result.err)
+			cancel()
+			continue
+		}
+		if result.connected {
 			connected = true
 			cancel()
 		}
 	}
 	workers.Wait()
-	return connected
+	if probeErr != nil {
+		return false, probeErr
+	}
+	return connected, nil
 }

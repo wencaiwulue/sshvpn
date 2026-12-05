@@ -884,7 +884,7 @@ func TestRemoteIPv6Probe(t *testing.T) {
 			installSuccessfulPrepare(t)
 			originalProbe := probeV6
 			t.Cleanup(func() { probeV6 = originalProbe })
-			probeV6 = func(context.Context, *gossh.Client) bool { return tc.want }
+			probeV6 = func(context.Context, *gossh.Client) (bool, error) { return tc.want, nil }
 			e := New()
 			t.Cleanup(func() { _ = e.Close() })
 			info, err := e.Prepare(context.Background(), Config{}, nil)

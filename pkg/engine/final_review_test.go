@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/yamux"
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/wencaiwulue/sship/internal/lifecycle"
@@ -205,7 +206,11 @@ func TestProbeRemoteIPv6JoinsCanceledProbe(t *testing.T) {
 		t.Cleanup(func() { _ = right.Close() })
 		return left, nil
 	}
-	if !probeRemoteIPv6(context.Background(), &gossh.Client{}) {
+	connected, err := probeRemoteIPv6(context.Background(), &gossh.Client{})
+	if err != nil {
+		t.Fatalf("probeRemoteIPv6 error = %v, want successful probe", err)
+	}
+	if !connected {
 		t.Fatal("probeRemoteIPv6 = false, want first successful probe to win")
 	}
 	select {
@@ -224,8 +229,58 @@ func TestProbeRemoteIPv6RecoversProbePanic(t *testing.T) {
 		}
 		return nil, errors.New("no ipv6")
 	}
-	if probeRemoteIPv6(context.Background(), &gossh.Client{}) {
-		t.Fatal("probeRemoteIPv6 = true after one panic and one failure")
+	connected, err := probeRemoteIPv6(context.Background(), &gossh.Client{})
+	if connected {
+		t.Fatal("probeRemoteIPv6 connected = true after one panic and one failure")
+	}
+	var panicErr *lifecycle.PanicError
+	if !errors.As(err, &panicErr) {
+		t.Fatalf("probeRemoteIPv6 error = %v, want lifecycle.PanicError", err)
+	}
+	if panicErr.Value != "ipv6 probe boom" {
+		t.Fatalf("panic value = %v, want original probe panic", panicErr.Value)
+	}
+	if len(panicErr.Stack) == 0 || !strings.Contains(string(panicErr.Stack), "probeRemoteIPv6") {
+		t.Fatalf("panic stack does not retain the probe frame: %s", panicErr.Stack)
+	}
+}
+
+func TestEngineIPv6ProbePanicDoesNotFallbackToIPv4(t *testing.T) {
+	installSuccessfulPrepare(t)
+	oldDial := ipv6Dial
+	oldOpenTunnel := openTunnel
+	t.Cleanup(func() { ipv6Dial, openTunnel = oldDial, oldOpenTunnel })
+	ipv6Dial = func(_ context.Context, _ *gossh.Client, _, target string) (net.Conn, error) {
+		if target == v6ProbeTargets[0] {
+			panic("engine ipv6 probe boom")
+		}
+		return nil, errors.New("no ipv6 route")
+	}
+	var tunnelCalls atomic.Int32
+	openTunnel = func(*gossh.Client, string) (*yamux.Session, error) {
+		tunnelCalls.Add(1)
+		return nil, errors.New("fallback tunnel must not be attempted")
+	}
+
+	e := New()
+	info, err := e.Prepare(context.Background(), Config{}, nil)
+	var panicErr *lifecycle.PanicError
+	if !errors.As(err, &panicErr) || !strings.Contains(err.Error(), "engine ipv6 probe boom") {
+		t.Fatalf("Prepare = %v, want terminal IPv6 probe panic", err)
+	}
+	if info.RemoteIPv6 || len(info.DNSServers) != 0 {
+		t.Fatalf("Prepare returned IPv4-fallback info after probe panic: %+v", info)
+	}
+	if got := tunnelCalls.Load(); got != 0 {
+		t.Fatalf("Prepare continued to fallback tunnel %d time(s) after probe panic", got)
+	}
+	select {
+	case <-e.Done():
+	default:
+		t.Fatal("probe panic returned before Engine terminal Done")
+	}
+	if waitErr := e.Wait(); !errors.As(waitErr, &panicErr) || !strings.Contains(waitErr.Error(), "engine ipv6 probe boom") {
+		t.Fatalf("Wait = %v, want stable terminal probe panic", waitErr)
 	}
 }
 

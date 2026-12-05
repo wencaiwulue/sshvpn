@@ -105,7 +105,10 @@ func prepareTransport(ctx context.Context, cfg Config, protector SocketProtector
 	if err != nil {
 		return result, fmt.Errorf("parse remote resolv.conf: %w", err)
 	}
-	remoteV6 := probeV6(ctx, client)
+	remoteV6, err := probeV6(ctx, client)
+	if err != nil {
+		return result, err
+	}
 	router, err := newRouter(ctx, cfg.Mode, cfg.PAC)
 	if err != nil {
 		return result, err
