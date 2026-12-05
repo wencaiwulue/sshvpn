@@ -182,8 +182,10 @@ func newUDPForwarderTestStackWithRouter(t *testing.T, r Router, d TunnelDialer, 
 	s.SetPromiscuousMode(1, true)
 	s.SetSpoofing(1, true)
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
-	s.SetTransportProtocolHandler(udp.ProtocolNumber, UDPForwarder(s, r, d, dd, onAnswer))
+	supervisor := NewFlowSupervisor(context.Background(), r, d, dd, onAnswer)
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, supervisor.UDPForwarder(s))
 	t.Cleanup(s.Destroy)
+	t.Cleanup(func() { _ = supervisor.Close() })
 	return s, ch, udpTestFlow{
 		src:     tcpip.AddrFromSlice(net.ParseIP("192.168.0.1").To4()),
 		dst:     tcpip.AddrFromSlice(net.ParseIP("1.2.3.4").To4()),
@@ -389,11 +391,13 @@ func TestForwarderDirectFlowUsesInjectedDirectDialer(t *testing.T) {
 		return nil, errors.New("no dial")
 	})
 	s := testStack(t)
-	h := TCPForwarder(s, r, nil, dd)
+	supervisor := NewFlowSupervisor(context.Background(), r, nil, dd, nil)
+	t.Cleanup(func() { _ = supervisor.Close() })
+	h := supervisor.TCPForwarder(s)
 	if h == nil {
 		t.Fatal("nil TCP handler")
 	}
-	hu := UDPForwarder(s, r, nil, dd, nil)
+	hu := supervisor.UDPForwarder(s)
 	if hu == nil {
 		t.Fatal("nil UDP handler")
 	}
@@ -462,7 +466,9 @@ func TestTCPForwarderFlowThreadsDirectDialerThroughStack(t *testing.T) {
 		}
 		return nil, errors.New("refused: recording dialer")
 	})
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, TCPForwarder(s, staticRouter{direct: true}, nil, dd))
+	supervisor := NewFlowSupervisor(context.Background(), staticRouter{direct: true}, nil, dd, nil)
+	t.Cleanup(func() { _ = supervisor.Close() })
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, supervisor.TCPForwarder(s))
 
 	// mini TCP peer: 192.168.0.1:54321 -> 1.2.3.4:80. Segments are the same
 	// shape the TUN link endpoint injects (raw IP packet in a

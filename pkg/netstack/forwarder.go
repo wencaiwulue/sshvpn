@@ -86,8 +86,48 @@ func defaultDirectDial(ctx context.Context, network, addr string) (net.Conn, err
 	return d.DialContext(ctx, network, addr)
 }
 
+// TCPForwarder returns the gVisor TCP transport handler for stack st.
+func (s *FlowSupervisor) TCPForwarder(st *stack.Stack) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
+	return tcp.NewForwarder(st, 0, 100000, func(request *tcp.ForwarderRequest) {
+		defer request.Complete(false)
+		id := request.ID()
+		w := &waiter.Queue{}
+		endpoint, tcpErr := request.CreateEndpoint(w)
+		if tcpErr != nil {
+			log.Debugf("[TUN-TCP] create endpoint: %v", tcpErr)
+			return
+		}
+		local := gonet.NewTCPConn(w, endpoint)
+		if err := s.start(local, ProtoTCP, id); err != nil {
+			log.Debugf("[TUN-TCP] start %s: %v", Target(id), err)
+		}
+	}).HandlePacket
+}
+
+// UDPForwarder returns the gVisor UDP transport handler. CreateEndpoint stays
+// synchronous; only dialing and relaying move into a supervised flow actor.
+func (s *FlowSupervisor) UDPForwarder(st *stack.Stack) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
+	return udp.NewForwarder(st, func(request *udp.ForwarderRequest) bool {
+		id := request.ID()
+		w := &waiter.Queue{}
+		endpoint, udpErr := request.CreateEndpoint(w)
+		if udpErr != nil {
+			log.Debugf("[TUN-UDP] create endpoint: %v", udpErr)
+			return false
+		}
+		local := gonet.NewUDPConn(w, endpoint)
+		if err := s.start(local, ProtoUDP, id); err != nil {
+			log.Debugf("[TUN-UDP] start %s: %v", Target(id), err)
+			return false
+		}
+		return true
+	}).HandlePacket
+}
+
 // TCPForwarder returns the gVisor TCP transport handler for stack s. A nil
 // dd keeps the default local dialing (net.DialTimeout).
+//
+// Deprecated: use NewFlowSupervisor and its TCPForwarder method.
 func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
 	return tcp.NewForwarder(s, 0, 100000, func(request *tcp.ForwarderRequest) {
 		defer request.Complete(false)
@@ -117,6 +157,8 @@ func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) fun
 // for every datagram returning from the remote side (used to sniff DNS
 // answers and pin routes). A nil dd keeps the default local dialing
 // (net.DialTimeout).
+//
+// Deprecated: use NewFlowSupervisor and its UDPForwarder method.
 func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onAnswer func(data []byte)) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
 	return udp.NewForwarder(s, func(request *udp.ForwarderRequest) bool {
 		// gVisor's udp.Forwarder invokes this handler SYNCHRONOUSLY on the
