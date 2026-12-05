@@ -19,12 +19,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
@@ -59,11 +62,13 @@ class SshipVpnService : VpnService() {
     }
 
     // Confined dispatcher: engine/profile are touched from the connect loop,
-    // teardown, and Go event callbacks. limitedParallelism(1) serializes all
-    // state transitions. Blocking JNI prepare calls run on Dispatchers.IO so
+    // teardown, and Go event callbacks. limitedParallelism(1) serializes active
+    // state access; transitionMutex also serializes lifecycle transitions across
+    // Stop suspension. Blocking JNI prepare calls run on Dispatchers.IO so
     // Disconnect/replacement Connect can run here and Stop the published
     // engine immediately rather than queueing behind SSH setup.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+    private val transitionMutex = Mutex()
 
     private var engine: Engine? = null
     private var profile: Profile? = null
@@ -159,38 +164,46 @@ class SshipVpnService : VpnService() {
 
     /** Runs only on the service's confined dispatcher. */
     private suspend fun replaceConnectCycle(p: Profile) {
-        // A new connect intent (profile switch, manual retry after Failed, or
-        // always-on restart) supersedes whatever cycle is running.
-        connectJob?.cancel()
-        val generation = ++connectGeneration
-        teardown()
-        if (generation != connectGeneration) return
-        profile = p
-        connectJob = scope.launch { connectWithRetry(p, generation, resumed = false) }
+        transitionMutex.withLock {
+            // A new connect intent (profile switch, manual retry after Failed, or
+            // always-on restart) supersedes whatever cycle is running.
+            connectJob?.cancel()
+            val generation = ++connectGeneration
+            teardown()
+            if (generation != connectGeneration) return@withLock
+            profile = p
+            connectJob = scope.launch { connectWithRetry(p, generation, resumed = false) }
+        }
     }
 
     /** End a malformed-intent cycle without crashing or retrying stale data. */
     private suspend fun failConnect(reason: String) {
-        connectJob?.cancel()
-        connectGeneration++
-        profile = null
-        teardown()
-        VpnController.update(VpnState.Failed(reason))
-        notify("Failed: $reason")
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        transitionMutex.withLock {
+            connectJob?.cancel()
+            val generation = ++connectGeneration
+            profile = null
+            teardown()
+            if (generation != connectGeneration) return@withLock
+            VpnController.update(VpnState.Failed(reason))
+            notify("Failed: $reason")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     /** Runs only on the service's confined dispatcher. */
     private suspend fun disconnect() {
         Mobile.addLog("app: disconnect requested")
-        connectJob?.cancel()
-        connectGeneration++
-        profile = null
-        teardown()
-        VpnController.update(VpnState.Disconnected)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        transitionMutex.withLock {
+            connectJob?.cancel()
+            val generation = ++connectGeneration
+            profile = null
+            teardown()
+            if (generation != connectGeneration) return@withLock
+            VpnController.update(VpnState.Disconnected)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun isCurrentCycle(p: Profile, generation: Long): Boolean =
@@ -321,8 +334,7 @@ class SshipVpnService : VpnService() {
             fd = builder.establish() ?: run {
                 // Permission denied: no fd exists, but the SSH session the
                 // prepare phase opened must be released too.
-                if (engine === eng) engine = null
-                stopEngine(eng)
+                cleanupFailedCycle(eng, null)
                 return VpnPermissionDeniedException()
             }
             // Transfer the original descriptor to Go before every Start call.
@@ -373,11 +385,15 @@ class SshipVpnService : VpnService() {
      * Go, including every Go error path.
      */
     private suspend fun cleanupFailedCycle(eng: Engine, fd: ParcelFileDescriptor?) {
-        // Idempotent: cancels the session context (aborts an in-flight
-        // dial) and releases partially-prepared SSH/tunnel resources.
-        if (engine === eng) engine = null
-        stopEngine(eng)
-        runCatching { fd?.close() }
+        withContext(NonCancellable) {
+            transitionMutex.withLock {
+                // Idempotent: cancels the session context (aborts an in-flight
+                // dial) and releases partially-prepared SSH/tunnel resources.
+                if (engine === eng) engine = null
+                stopEngine(eng)
+                runCatching { fd?.close() }
+            }
+        }
     }
 
     /**
@@ -394,17 +410,25 @@ class SshipVpnService : VpnService() {
         // Ignore a late Done event from an engine superseded by Connect,
         // Disconnect, Revoke, or a failed attempt. Check before tracking this
         // coroutine so a stale callback cannot replace the current connectJob.
-        if (engine !== owner || !isCurrentCycle(disconnectedProfile, generation)) return
-        connectJob = currentCoroutineContext()[Job]
-        val p = profile ?: return
-        teardown()
-        if (reason == REASON_STOPPED) return // user-initiated Stop — no reconnect
+        val p = transitionMutex.withLock {
+            if (engine !== owner || !isCurrentCycle(disconnectedProfile, generation)) {
+                return@withLock null
+            }
+            connectJob = currentCoroutineContext()[Job]
+            val current = profile ?: return@withLock null
+            teardown()
+            if (!isCurrentCycle(current, generation)) return@withLock null
+            if (reason == REASON_STOPPED) return@withLock null // user-initiated Stop — no reconnect
+            current
+        } ?: return
+        // Do not hold the transition lock through retries: a later command must
+        // be able to cancel this job and supersede its generation.
         connectWithRetry(p, generation, resumed = true)
     }
 
     private suspend fun stopEngine(target: Engine?) {
         if (target == null) return
-        withContext(Dispatchers.IO) {
+        withContext(NonCancellable + Dispatchers.IO) {
             runCatching { target.stop() }
                 .onFailure { Mobile.addLog("app: stop failed: ${it.message}") }
         }
@@ -529,8 +553,13 @@ class SshipVpnService : VpnService() {
         // cleanup coroutine cancels the scope after teardown completes.
         connectJob?.cancel()
         scope.launch {
-            profile = null
-            teardown()
+            withContext(NonCancellable) {
+                transitionMutex.withLock {
+                    connectGeneration++
+                    profile = null
+                    teardown()
+                }
+            }
             scope.cancel()
         }
         super.onDestroy()
