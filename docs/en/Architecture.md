@@ -21,6 +21,7 @@ sship/
 │   ├── server/              # server orchestration: yamux accept, egress dial
 │   ├── dns/                 # per-platform DNS handling + resolv.conf parser
 │   └── mode/                # split routing (global / pac)
+├── internal/lifecycle/      # supervised actors, child cleanup, completion
 ├── deploy/                  # systemd unit templates
 ├── examples/                # client.yaml, server.yaml, proxy.pac
 └── e2e/                     # docker-compose (sshd + httpbin) + e2e tests
@@ -88,8 +89,9 @@ If the PAC cannot be parsed at startup the client exits with an error (no
 silent fallback to global mode); a single failed `Decide` at runtime sends that
 connection through the tunnel and logs a warning.
 
-### Failure path
+### Supervised lifecycle cleanup
 
-SSH disconnect → channel closes → the yamux session reports an error → the
-client tears down TUN/routes/DNS and exits non-zero (which systemd `Restart`
-relies on). yamux keepalive detects dead links.
+Prepare/Start workers are supervised by one Engine actor. Close stops new
+flows, cancels dials, closes stack and transport, joins flows, restores the
+NetworkGuard, closes TUN, then joins TUN/stack workers. Done and Connect return
+only after that sequence finishes. Normal TCP half-close is unchanged.

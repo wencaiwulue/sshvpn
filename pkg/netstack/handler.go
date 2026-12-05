@@ -1,13 +1,19 @@
 package netstack
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/yamux"
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+
+	"github.com/wencaiwulue/sship/internal/lifecycle"
 )
 
 const dialTimeout = 5 * time.Second
@@ -42,7 +48,9 @@ func HandleTCPStream(stream net.Conn, id stack.TransportEndpointID) {
 		return
 	}
 	defer remote.Close()
-	pipe(stream, remote)
+	if err := pipe(stream, remote); err != nil {
+		log.Debugf("[SRV-TCP] relay %s: %v", Target(id), err)
+	}
 }
 
 // HandleUDPStream dials the UDP target and pipes datagrams (framed on the
@@ -63,10 +71,17 @@ func HandleUDPStream(stream net.Conn, id stack.TransportEndpointID) {
 func handleUDPStream(stream net.Conn, udpConn net.Conn) {
 	remote := newIdleConn(udpConn)
 	stream = newIdleConn(stream)
-	defer remote.Close()
+	var workers sync.WaitGroup
+	defer func() {
+		_ = remote.Close()
+		_ = stream.Close()
+		workers.Wait()
+	}()
 
 	// stream -> udp (framed)
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		// Closing the socket on exit unblocks the remote.Read below when the
 		// tunnel stream dies while the UDP target is idle. The function-level
 		// deferred Close then double-closes harmlessly (net.UDPConn.Close is
@@ -105,8 +120,8 @@ func handleUDPStream(stream net.Conn, udpConn net.Conn) {
 // timeout rather than a response lifetime: every reverse read resets it, so a
 // slow response making progress can run indefinitely. Any non-EOF copy error
 // tears down both sides immediately.
-func pipe(a, b net.Conn) {
-	pipeWithGrace(a, b, halfCloseGraceTimeout)
+func pipe(a, b net.Conn) error {
+	return pipeWithGrace(a, b, halfCloseGraceTimeout)
 }
 
 type copyResult struct {
@@ -131,21 +146,29 @@ func (r progressReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func pipeWithGrace(a, b net.Conn, grace time.Duration) {
+func pipeWithGrace(a, b net.Conn, grace time.Duration) error {
 	results := make(chan copyResult, 2)
 	progress := [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
 	copyConn := func(direction int, dst, src net.Conn) {
+		result := copyResult{direction: direction}
+		defer func() {
+			if value := recover(); value != nil {
+				result.err = errors.Join(result.err, &lifecycle.PanicError{
+					Worker: fmt.Sprintf("tcp-copier-%d", direction), Value: value, Stack: debug.Stack(),
+				})
+				result.eofPropagated = false
+			}
+			results <- result
+		}()
 		bufp := flowBufPool.Get().(*[]byte)
 		defer flowBufPool.Put(bufp)
 		// Hide WriterTo and ReaderFrom so TCP fast paths cannot bypass bufp and
 		// allocate their own buffers while the pooled one remains checked out.
 		reader := progressReader{Reader: struct{ io.Reader }{src}, progress: progress[direction]}
-		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, reader, (*bufp)[:])
-		eofPropagated := false
-		if err == nil {
-			eofPropagated = closeWrite(dst)
+		_, result.err = io.CopyBuffer(struct{ io.Writer }{dst}, reader, (*bufp)[:])
+		if result.err == nil {
+			result.eofPropagated = closeWrite(dst)
 		}
-		results <- copyResult{direction: direction, err: err, eofPropagated: eofPropagated}
 	}
 	go copyConn(0, b, a)
 	go copyConn(1, a, b)
@@ -153,8 +176,8 @@ func pipeWithGrace(a, b net.Conn, grace time.Duration) {
 	first := <-results
 	if first.err != nil {
 		closeBoth(a, b)
-		<-results // Reap the other copier after Close unblocks it.
-		return
+		second := <-results // Reap the other copier after Close unblocks it.
+		return errors.Join(first.err, second.err)
 	}
 
 	// A successful CloseWrite/yamux Close delivers EOF to the peer, so its
@@ -164,11 +187,11 @@ func pipeWithGrace(a, b net.Conn, grace time.Duration) {
 		second := <-results
 		if second.err != nil {
 			closeBoth(a, b)
-			return
+			return second.err
 		}
 		_ = a.Close()
 		_ = b.Close()
-		return
+		return nil
 	}
 
 	// EOF could not be propagated on the first direction. Guard only the
@@ -190,11 +213,11 @@ func pipeWithGrace(a, b net.Conn, grace time.Duration) {
 		case second := <-results:
 			if second.err != nil {
 				closeBoth(a, b)
-				return
+				return second.err
 			}
 			_ = a.Close()
 			_ = b.Close()
-			return
+			return nil
 		case <-progress[reverse]:
 			resetDeadline()
 			if !timer.Stop() {
@@ -204,8 +227,8 @@ func pipeWithGrace(a, b net.Conn, grace time.Duration) {
 		case <-timer.C:
 			log.Warnf("[TCP] reverse copy inactive for %s after clean EOF; closing both connections", grace)
 			closeBoth(a, b)
-			<-results
-			return
+			second := <-results
+			return second.err
 		}
 	}
 }

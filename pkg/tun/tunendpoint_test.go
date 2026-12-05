@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -15,6 +14,8 @@ import (
 	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+
+	"github.com/wencaiwulue/sship/internal/lifecycle"
 )
 
 // errConn simulates a tunConn whose backing device is closed underneath the
@@ -51,6 +52,14 @@ func (c *errConn) RemoteAddr() net.Addr             { return &net.IPAddr{} }
 func (c *errConn) SetDeadline(time.Time) error      { return nil }
 func (c *errConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *errConn) SetWriteDeadline(time.Time) error { return nil }
+
+type panicConn struct {
+	*errConn
+}
+
+func (c *panicConn) Read([]byte) (int, error) {
+	panic("read panic")
+}
 
 // captureHook records every logrus entry fired during a test.
 type captureHook struct {
@@ -105,12 +114,156 @@ func (h *captureHook) waitUntil(substr string, timeout time.Duration) (string, b
 	}
 }
 
+func TestTunEndpointCloseBeforeAttachJoinsActor(t *testing.T) {
+	conn := newErrConn()
+	link, _ := NewTunEndpoint(context.Background(), conn, 1500)
+	ep := link.(*tunEndpoint)
+	t.Cleanup(func() {
+		ep.Close()
+		_ = conn.Close()
+		ep.Wait()
+	})
+
+	liveWait := make(chan struct{})
+	go func() {
+		ep.Wait()
+		close(liveWait)
+	}()
+	select {
+	case <-liveWait:
+	case <-time.After(time.Second):
+		t.Fatal("Wait blocked for a live never-attached endpoint")
+	}
+
+	releaseWorker := make(chan struct{})
+	workerExited := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseWorker) }) }
+	defer release()
+	if !ep.actor.Go("test-pre-attach-worker", func(ctx context.Context) {
+		<-ctx.Done()
+		<-releaseWorker
+		close(workerExited)
+	}) {
+		t.Fatal("could not install pre-Attach worker")
+	}
+	ep.Close()
+	waited := make(chan struct{})
+	go func() {
+		ep.Wait()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("Wait returned before the closed pre-Attach actor exited")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-waited:
+	case <-time.After(time.Second):
+		t.Fatal("Wait did not join the closed pre-Attach actor")
+	}
+	select {
+	case <-workerExited:
+	default:
+		t.Fatal("Wait returned before the pre-Attach worker exited")
+	}
+}
+
+func TestTunEndpointWaitJoinsBothPumps(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := newErrConn()
+	ep, _ := NewTunEndpoint(ctx, conn, 1500)
+	t.Cleanup(func() {
+		ep.Close()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close conn: %v", err)
+		}
+		ep.Wait()
+	})
+	ep.Attach(nil)
+	waited := make(chan struct{})
+	go func() {
+		ep.Wait()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("Wait returned with both pumps blocked")
+	case <-time.After(50 * time.Millisecond):
+	}
+	ep.Close()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-waited:
+	case <-time.After(time.Second):
+		t.Fatal("Wait did not join both pumps")
+	}
+}
+
+func TestTunEndpointReportsPumpPanic(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := &panicConn{errConn: newErrConn()}
+	ep, dead := NewTunEndpoint(ctx, conn, 1500)
+	t.Cleanup(func() {
+		ep.Close()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close conn: %v", err)
+		}
+		ep.Wait()
+	})
+	ep.Attach(nil)
+
+	select {
+	case <-dead:
+	case <-time.After(time.Second):
+		t.Fatal("dead channel did not close after the read pump panicked")
+	}
+	ep.Wait()
+	var panicErr *lifecycle.PanicError
+	if err := ep.(*tunEndpoint).TerminalError(); !errors.As(err, &panicErr) {
+		t.Fatalf("TerminalError() = %v, want *lifecycle.PanicError", err)
+	}
+	if panicErr.Value != "read panic" {
+		t.Fatalf("panic value = %v, want read panic", panicErr.Value)
+	}
+}
+
+func TestTunEndpointTerminalErrorOnNormalCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := newErrConn()
+	ep, _ := NewTunEndpoint(ctx, conn, 1500)
+	t.Cleanup(func() {
+		ep.Close()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close conn: %v", err)
+		}
+		ep.Wait()
+	})
+	ep.Attach(nil)
+
+	ep.Close()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ep.Wait()
+	if err := ep.(*tunEndpoint).TerminalError(); err != nil {
+		t.Fatalf("TerminalError() after normal cancellation = %v, want nil", err)
+	}
+}
+
 // TestTunPumpsExitGracefullyOnConnClose is the regression test for the
 // log.Fatalf-in-the-data-path bug: closing the TUN conn while the run
 // context is still live used to kill the whole process (fatal on the read
 // pump AND on the write pump). The test process surviving past both error
 // paths IS the assertion; the log capture proves the error branches were
-// actually executed, and the goroutine count proves both pumps returned.
+// actually executed, and Wait proves both pumps returned.
 func TestTunPumpsExitGracefullyOnConnClose(t *testing.T) {
 	h := &captureHook{notify: make(chan struct{}, 8)}
 	lvlHooks := make(map[log.Level][]log.Hook)
@@ -123,12 +276,18 @@ func TestTunPumpsExitGracefullyOnConnClose(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	conn := newErrConn()
-	before := runtime.NumGoroutine()
-	ep, _ := NewTunEndpoint(ctx, conn, 1500)
+	writeConn := newErrConn()
+	writeEp, _ := NewTunEndpoint(ctx, writeConn, 1500)
+	t.Cleanup(func() {
+		writeEp.Close()
+		if err := writeConn.Close(); err != nil {
+			t.Errorf("close write conn: %v", err)
+		}
+		writeEp.Wait()
+	})
 	// Attach starts both pump goroutines (queue->tun and tun->dispatcher).
 	// A nil dispatcher is what the stack passes when the NIC is removed.
-	ep.Attach(nil)
+	writeEp.Attach(nil)
 
 	// Write path: queue one packet; the pump's tun.Write must fail against
 	// the closed device. Pre-fix this was log.Fatalf.
@@ -136,12 +295,30 @@ func TestTunPumpsExitGracefullyOnConnClose(t *testing.T) {
 	list.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{
 		Payload: buffer.MakeWithData([]byte{0x45, 0, 0, 0, 0, 0, 0, 0}),
 	}))
-	if n, err := ep.WritePackets(list); n != 1 && err != nil {
+	if n, err := writeEp.WritePackets(list); n != 1 && err != nil {
 		t.Fatalf("queueing packet failed: n=%d err=%v", n, err)
 	}
 	if _, ok := h.waitUntil("failed to write data to tun device", 5*time.Second); !ok {
 		t.Fatal("write pump error branch never logged (pump did not observe the failing Write)")
 	}
+	writeEp.Close()
+	if err := writeConn.Close(); err != nil {
+		t.Fatalf("close write conn: %v", err)
+	}
+	writeEp.Wait()
+
+	// Use a fresh endpoint for the read path: the first pump's death now
+	// cancels its sibling, so it cannot also exercise the live-context branch.
+	conn := newErrConn()
+	ep, _ := NewTunEndpoint(ctx, conn, 1500)
+	t.Cleanup(func() {
+		ep.Close()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close conn: %v", err)
+		}
+		ep.Wait()
+	})
+	ep.Attach(nil)
 
 	// Read path: close the conn while the context is still live. Pre-fix
 	// this was log.Fatalf (ctx.Err() == nil branch).
@@ -152,15 +329,11 @@ func TestTunPumpsExitGracefullyOnConnClose(t *testing.T) {
 		t.Fatal("read pump error branch never logged (pump did not observe the closed conn)")
 	}
 
-	// Both pump goroutines must have returned (process alive + goroutine
-	// count back to baseline).
-	deadline := time.Now().Add(5 * time.Second)
-	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	ep.Close()
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close conn: %v", err)
 	}
-	if after := runtime.NumGoroutine(); after > before {
-		t.Fatalf("pump goroutines did not exit: %d goroutines before, %d after", before, after)
-	}
+	ep.Wait()
 }
 
 // TestTunEndpointDeadFiresOnPumpExit pins the link-death wiring at the tun
@@ -174,6 +347,13 @@ func TestTunEndpointDeadFiresOnPumpExit(t *testing.T) {
 	// Read pump: closing the conn under a live context kills the pump.
 	conn := newErrConn()
 	ep, dead := NewTunEndpoint(ctx, conn, 1500)
+	t.Cleanup(func() {
+		ep.Close()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close conn: %v", err)
+		}
+		ep.Wait()
+	})
 	ep.Attach(nil)
 	select {
 	case <-dead:
@@ -192,6 +372,13 @@ func TestTunEndpointDeadFiresOnPumpExit(t *testing.T) {
 	// Write pump: a failing tun.Write kills the pump on its own.
 	writeConn := newErrConn()
 	writeEp, writeDead := NewTunEndpoint(ctx, writeConn, 1500)
+	t.Cleanup(func() {
+		writeEp.Close()
+		if err := writeConn.Close(); err != nil {
+			t.Errorf("close write conn: %v", err)
+		}
+		writeEp.Wait()
+	})
 	writeEp.Attach(nil)
 	var list stack.PacketBufferList
 	list.PushBack(stack.NewPacketBuffer(stack.PacketBufferOptions{
@@ -265,9 +452,14 @@ func TestTunEndpointDropsOversizedPacketAndContinues(t *testing.T) {
 	defer cancel()
 	d := newPumpTUNDevice(9000)
 	conn := &tunConn{ifce: d}
-	defer conn.Close()
 	ep, dead := NewTunEndpoint(ctx, conn, 9000)
-	defer ep.Close()
+	t.Cleanup(func() {
+		ep.Close()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close conn: %v", err)
+		}
+		ep.Wait()
+	})
 	ep.Attach(nil)
 
 	oversized := bytes.Repeat([]byte{0x41}, 9001)
@@ -316,9 +508,14 @@ func TestTunEndpointRateLimitsPacketDropWarnings(t *testing.T) {
 	defer cancel()
 	device := newPumpTUNDevice(1500)
 	conn := &tunConn{ifce: device, mtu: 1500}
-	defer conn.Close()
 	ep, dead := NewTunEndpoint(ctx, conn, 1500)
-	defer ep.Close()
+	t.Cleanup(func() {
+		ep.Close()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close conn: %v", err)
+		}
+		ep.Wait()
+	})
 	now := time.Unix(100, 0)
 	endpoint := ep.(*tunEndpoint)
 	endpoint.dropLogNow = func() time.Time { return now }
@@ -397,9 +594,14 @@ func TestTunEndpointDropsShortWriteAndPacketOSErrors(t *testing.T) {
 			d.shortNextWrite = test.short
 			d.failNextWrite = test.err
 			conn := &tunConn{ifce: d, mtu: 1500}
-			defer conn.Close()
 			ep, dead := NewTunEndpoint(ctx, conn, 1500)
-			defer ep.Close()
+			t.Cleanup(func() {
+				ep.Close()
+				if err := conn.Close(); err != nil {
+					t.Errorf("close conn: %v", err)
+				}
+				ep.Wait()
+			})
 			ep.Attach(nil)
 
 			dropped := bytes.Repeat([]byte{0x41}, 100)

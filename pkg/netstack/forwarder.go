@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"github.com/wencaiwulue/sship/internal/lifecycle"
 )
 
 const udpIdleTimeoutDefault = 60 * time.Second
@@ -62,7 +65,7 @@ var flowBufPool = sync.Pool{New: func() any {
 
 // Router decides per flow whether to dial directly or via the tunnel.
 type Router interface {
-	Route(target string) (direct bool, err error)
+	Route(ctx context.Context, target string) (direct bool, err error)
 }
 
 // TunnelDialer returns a fresh tunnel stream (yamux stream) ready for
@@ -70,23 +73,65 @@ type Router interface {
 type TunnelDialer func(ctx context.Context) (net.Conn, error)
 
 // DirectDialer dials a flow target locally (PAC DIRECT path). nil means
-// "use the default net.DialTimeout". The engine injects a
-// VPN-protecting dialer on Android so direct flows bypass the VPN.
+// default direct dialing with a net.Dialer using dialTimeout and DialContext.
+// The engine injects a VPN-protecting dialer on Android so direct flows bypass
+// the VPN.
 //
 // For "udp" dials the returned conn MUST be a *net.UDPConn: the direct UDP
 // path (serveUDPConn) uses the type to pick native, unframed datagram
 // semantics — a wrapped conn would silently get the tunnel's length-prefix
 // stream framing instead.
-type DirectDialer func(network, addr string) (net.Conn, error)
+type DirectDialer func(ctx context.Context, network, addr string) (net.Conn, error)
 
-// defaultDirectDial is the DirectDialer used when dd is nil: today's
-// net.DialTimeout behavior.
-func defaultDirectDial(network, addr string) (net.Conn, error) {
-	return net.DialTimeout(network, addr, dialTimeout)
+// defaultDirectDial is the DirectDialer used when dd is nil. DialContext
+// honors flow cancellation while Timeout retains the existing dial bound.
+func defaultDirectDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: dialTimeout}
+	return d.DialContext(ctx, network, addr)
+}
+
+// TCPForwarder returns the gVisor TCP transport handler for stack st.
+func (s *FlowSupervisor) TCPForwarder(st *stack.Stack) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
+	return tcp.NewForwarder(st, 0, 100000, func(request *tcp.ForwarderRequest) {
+		defer request.Complete(false)
+		id := request.ID()
+		w := &waiter.Queue{}
+		endpoint, tcpErr := request.CreateEndpoint(w)
+		if tcpErr != nil {
+			log.Debugf("[TUN-TCP] create endpoint: %v", tcpErr)
+			return
+		}
+		local := gonet.NewTCPConn(w, endpoint)
+		if err := s.start(local, ProtoTCP, id); err != nil {
+			log.Debugf("[TUN-TCP] start %s: %v", Target(id), err)
+		}
+	}).HandlePacket
+}
+
+// UDPForwarder returns the gVisor UDP transport handler. CreateEndpoint stays
+// synchronous; only dialing and relaying move into a supervised flow actor.
+func (s *FlowSupervisor) UDPForwarder(st *stack.Stack) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
+	return udp.NewForwarder(st, func(request *udp.ForwarderRequest) bool {
+		id := request.ID()
+		w := &waiter.Queue{}
+		endpoint, udpErr := request.CreateEndpoint(w)
+		if udpErr != nil {
+			log.Debugf("[TUN-UDP] create endpoint: %v", udpErr)
+			return false
+		}
+		local := gonet.NewUDPConn(w, endpoint)
+		if err := s.start(local, ProtoUDP, id); err != nil {
+			log.Debugf("[TUN-UDP] start %s: %v", Target(id), err)
+			return false
+		}
+		return true
+	}).HandlePacket
 }
 
 // TCPForwarder returns the gVisor TCP transport handler for stack s. A nil
-// dd keeps the default local dialing (net.DialTimeout).
+// dd keeps the default local DialContext dialing with dialTimeout.
+//
+// Deprecated: use NewFlowSupervisor and its TCPForwarder method.
 func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
 	return tcp.NewForwarder(s, 0, 100000, func(request *tcp.ForwarderRequest) {
 		defer request.Complete(false)
@@ -108,14 +153,18 @@ func TCPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer) fun
 			_ = conn.Close()
 			return
 		}
-		pipe(conn, remote)
+		if err := pipe(conn, remote); err != nil {
+			log.Debugf("[TUN-TCP] relay %s: %v", target, err)
+		}
 	}).HandlePacket
 }
 
 // UDPForwarder returns the gVisor UDP transport handler. onAnswer is called
 // for every datagram returning from the remote side (used to sniff DNS
-// answers and pin routes). A nil dd keeps the default local dialing
-// (net.DialTimeout).
+// answers and pin routes). A nil dd keeps the default local DialContext
+// dialing with dialTimeout.
+//
+// Deprecated: use NewFlowSupervisor and its UDPForwarder method.
 func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onAnswer func(data []byte)) func(stack.TransportEndpointID, *stack.PacketBuffer) bool {
 	return udp.NewForwarder(s, func(request *udp.ForwarderRequest) bool {
 		// gVisor's udp.Forwarder invokes this handler SYNCHRONOUSLY on the
@@ -144,7 +193,9 @@ func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onA
 				_ = conn.Close()
 				return
 			}
-			serveUDPConn(conn, remote, onAnswer)
+			if err := serveUDPConn(conn, remote, onAnswer); err != nil {
+				log.Debugf("[TUN-UDP] relay %s: %v", Target(id), err)
+			}
 		}()
 		return true
 	}).HandlePacket
@@ -154,7 +205,7 @@ func UDPForwarder(s *stack.Stack, r Router, d TunnelDialer, dd DirectDialer, onA
 // the tunnel (writing the stream header). A nil dd falls back to
 // defaultDirectDial.
 func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, dd DirectDialer, proto byte, id stack.TransportEndpointID) (net.Conn, error) {
-	direct, err := r.Route(Target(id))
+	direct, err := r.Route(ctx, Target(id))
 	if err != nil {
 		log.Warnf("route %s: %v, tunneling", Target(id), err)
 		direct = false
@@ -163,7 +214,7 @@ func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, d
 		if dd == nil {
 			dd = defaultDirectDial
 		}
-		return dd(network, Target(id))
+		return dd(ctx, network, Target(id))
 	}
 	remote, err := d(ctx)
 	if err != nil {
@@ -178,21 +229,19 @@ func dialRemote(ctx context.Context, network string, r Router, d TunnelDialer, d
 
 // serveUDPConn pipes a gVisor UDP endpoint against a remote conn. Direct
 // connections pass datagrams natively; tunnel connections use framing.
-func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
-	// Preserve native datagram semantics for direct UDP before wrapping the
-	// conn; tunnel streams retain their length-prefixed framing.
+func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) (result error) {
 	packetConn := isPacketConn(remote)
 	remote = newIdleConn(remote)
-	defer conn.Close()
-	defer remote.Close()
+	var workers sync.WaitGroup
+	var localReaderErr error
+	workers.Add(1)
 	go func() {
-		// Closing the remote socket on exit unblocks the remote.Read below
-		// when the app closes the flow while the remote side is idle: a
-		// direct *net.UDPConn has no deadline and its Read only errors once
-		// the socket is closed — by this defer. The function-level deferred
-		// Close then double-closes harmlessly (net.UDPConn.Close is safe to
-		// call twice; the second call just returns net.ErrClosed). Mirror of
-		// the task-6 fix in handler.go.
+		defer workers.Done()
+		defer func() {
+			if value := recover(); value != nil {
+				localReaderErr = &lifecycle.PanicError{Worker: "udp-local-reader", Value: value, Stack: debug.Stack()}
+			}
+		}()
 		defer remote.Close()
 		bufp := flowBufPool.Get().(*[]byte)
 		defer flowBufPool.Put(bufp)
@@ -202,17 +251,24 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 			if err != nil {
 				return
 			}
-			var werr error
+			var writeErr error
 			if packetConn {
-				_, werr = remote.Write(buf[:n])
+				_, writeErr = remote.Write(buf[:n])
 			} else {
-				werr = WriteDatagram(remote, buf[:n])
+				writeErr = WriteDatagram(remote, buf[:n])
 			}
-			if werr != nil {
+			if writeErr != nil {
 				return
 			}
 		}
 	}()
+	defer func() {
+		_ = conn.Close()
+		_ = remote.Close()
+		workers.Wait()
+		result = errors.Join(result, localReaderErr)
+	}()
+
 	var buf []byte
 	if packetConn {
 		bufp := flowBufPool.Get().(*[]byte)
@@ -228,11 +284,11 @@ func serveUDPConn(conn *gonet.UDPConn, remote net.Conn, onAnswer func([]byte)) {
 			}
 			data = buf[:n]
 		} else {
-			d, err := ReadDatagram(remote)
+			decoded, err := ReadDatagram(remote)
 			if err != nil {
 				return
 			}
-			data = d
+			data = decoded
 		}
 		if onAnswer != nil {
 			onAnswer(data)

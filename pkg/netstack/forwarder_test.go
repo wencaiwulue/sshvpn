@@ -106,6 +106,7 @@ func testStack(t *testing.T) *stack.Stack {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
+	t.Cleanup(s.Destroy)
 	if err := s.CreateNIC(1, channel.New(256, 1500, "")); err != nil {
 		t.Fatalf("CreateNIC: %v", err)
 	}
@@ -127,7 +128,7 @@ func testEndpointID() stack.TransportEndpointID {
 // never erroring.
 type staticRouter struct{ direct bool }
 
-func (r staticRouter) Route(string) (bool, error) { return r.direct, nil }
+func (r staticRouter) Route(context.Context, string) (bool, error) { return r.direct, nil }
 
 func TestDialRemotePassesContextToTunnelDialer(t *testing.T) {
 	type contextKey struct{}
@@ -152,7 +153,7 @@ func TestDialRemotePassesContextToTunnelDialer(t *testing.T) {
 
 // TestForwarderDirectFlowUsesInjectedDirectDialer pins the wiring at the unit
 // that chooses the dialer: dialRemote with a direct router must call the
-// injected DirectDialer, never net.DialTimeout, and the TCP/UDP forwarders
+// injected DirectDialer, never defaultDirectDial, and the TCP/UDP forwarders
 // must accept it without panicking.
 type udpTestFlow struct {
 	src     tcpip.Address
@@ -175,6 +176,7 @@ func newUDPForwarderTestStackWithRouter(t *testing.T, r Router, d TunnelDialer, 
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 		HandleLocal:        false,
 	})
+	t.Cleanup(s.Destroy)
 	ch := channel.New(256, 1500, "")
 	if err := s.CreateNIC(1, ch); err != nil {
 		t.Fatalf("CreateNIC: %v", err)
@@ -182,8 +184,9 @@ func newUDPForwarderTestStackWithRouter(t *testing.T, r Router, d TunnelDialer, 
 	s.SetPromiscuousMode(1, true)
 	s.SetSpoofing(1, true)
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
-	s.SetTransportProtocolHandler(udp.ProtocolNumber, UDPForwarder(s, r, d, dd, onAnswer))
-	t.Cleanup(s.Destroy)
+	supervisor := NewFlowSupervisor(context.Background(), r, d, dd, onAnswer)
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, supervisor.UDPForwarder(s))
+	t.Cleanup(func() { _ = supervisor.Close() })
 	return s, ch, udpTestFlow{
 		src:     tcpip.AddrFromSlice(net.ParseIP("192.168.0.1").To4()),
 		dst:     tcpip.AddrFromSlice(net.ParseIP("1.2.3.4").To4()),
@@ -260,7 +263,7 @@ func newUDPEchoTarget(t *testing.T) *net.UDPConn {
 
 func TestUDPForwarderNilAnswerCallbackDeliversResponse(t *testing.T) {
 	target := newUDPEchoTarget(t)
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return net.Dial(network, target.LocalAddr().String())
 	})
 	_, ch, flow := newUDPForwarderTestStack(t, dd, nil)
@@ -288,7 +291,7 @@ func TestUDPForwarderCreatesEndpointBeforeDialReturns(t *testing.T) {
 	releaseDial := make(chan struct{})
 	extraDial := make(chan struct{}, 1)
 	var dialCalls atomic.Int32
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if dialCalls.Add(1) == 1 {
 			close(dialStarted)
 		} else {
@@ -335,7 +338,7 @@ func TestUDPForwarderDialFailureClosesEndpoint(t *testing.T) {
 	dialReturned := make(chan struct{})
 	dialedAgain := make(chan struct{}, 1)
 	var dialCalls atomic.Int32
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if dialCalls.Add(1) == 1 {
 			close(dialStarted)
 			<-releaseDial
@@ -384,16 +387,18 @@ func TestForwarderDirectFlowUsesInjectedDirectDialer(t *testing.T) {
 	// direct router sends every flow to the direct dialer
 	r := staticRouter{direct: true}
 	var dialed []string
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialed = append(dialed, network+"|"+addr)
 		return nil, errors.New("no dial")
 	})
 	s := testStack(t)
-	h := TCPForwarder(s, r, nil, dd)
+	supervisor := NewFlowSupervisor(context.Background(), r, nil, dd, nil)
+	t.Cleanup(func() { _ = supervisor.Close() })
+	h := supervisor.TCPForwarder(s)
 	if h == nil {
 		t.Fatal("nil TCP handler")
 	}
-	hu := UDPForwarder(s, r, nil, dd, nil)
+	hu := supervisor.UDPForwarder(s)
 	if hu == nil {
 		t.Fatal("nil UDP handler")
 	}
@@ -408,9 +413,10 @@ func TestForwarderDirectFlowUsesInjectedDirectDialer(t *testing.T) {
 }
 
 // TestForwarderNilDirectDialerIsDefault verifies the nil DirectDialer keeps
-// today's behavior: the direct branch falls back to defaultDirectDial (a
-// net.DialTimeout wrapper) instead of a nil-func panic. UDP "connect" is
-// local-only, so dialing 127.0.0.1 succeeds instantly and deterministically.
+// the default behavior: the direct branch falls back to defaultDirectDial,
+// which uses DialContext with dialTimeout, instead of a nil-func panic. UDP
+// "connect" is local-only, so dialing 127.0.0.1 succeeds instantly and
+// deterministically.
 func TestForwarderNilDirectDialerIsDefault(t *testing.T) {
 	r := staticRouter{direct: true}
 	id := testEndpointID()
@@ -446,6 +452,7 @@ func TestTCPForwarderFlowThreadsDirectDialerThroughStack(t *testing.T) {
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 		HandleLocal:        false,
 	})
+	t.Cleanup(s.Destroy)
 	ch := channel.New(256, 1500, "")
 	if err := s.CreateNIC(1, ch); err != nil {
 		t.Fatalf("CreateNIC: %v", err)
@@ -455,14 +462,16 @@ func TestTCPForwarderFlowThreadsDirectDialerThroughStack(t *testing.T) {
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
 
 	called := make(chan string, 1)
-	dd := DirectDialer(func(network, addr string) (net.Conn, error) {
+	dd := DirectDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		select {
 		case called <- network + "|" + addr:
 		default:
 		}
 		return nil, errors.New("refused: recording dialer")
 	})
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, TCPForwarder(s, staticRouter{direct: true}, nil, dd))
+	supervisor := NewFlowSupervisor(context.Background(), staticRouter{direct: true}, nil, dd, nil)
+	t.Cleanup(func() { _ = supervisor.Close() })
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, supervisor.TCPForwarder(s))
 
 	// mini TCP peer: 192.168.0.1:54321 -> 1.2.3.4:80. Segments are the same
 	// shape the TUN link endpoint injects (raw IP packet in a

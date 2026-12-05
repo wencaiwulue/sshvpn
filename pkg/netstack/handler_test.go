@@ -45,7 +45,19 @@ func TestHandleTCPStreamProxiesRequest(t *testing.T) {
 
 	a, b := net.Pipe()
 	id := testID("127.0.0.1", uint16(targetAddr.Port))
-	go HandleTCPStream(b, id)
+	handlerDone := make(chan struct{})
+	go func() {
+		HandleTCPStream(b, id)
+		close(handlerDone)
+	}()
+	t.Cleanup(func() {
+		_ = a.Close()
+		select {
+		case <-handlerDone:
+		case <-time.After(3 * time.Second):
+			t.Error("TCP handler did not exit after the test stream closed")
+		}
+	})
 
 	// client side of pipe acts as the tunnel stream
 	// (HandleTCPStream does NOT read the header itself; write payload directly)
@@ -123,6 +135,37 @@ func TestHandleUDPStreamTerminatesWhenStreamCloses(t *testing.T) {
 		// handler returned: goroutine and UDP socket released
 	case <-time.After(3 * time.Second):
 		t.Fatal("HandleUDPStream did not return after stream close (goroutine/socket leak)")
+	}
+}
+
+func TestHandleUDPStreamJoinsStreamReaderWhenRemoteFails(t *testing.T) {
+	stream, streamPeer := net.Pipe()
+	defer streamPeer.Close()
+	trackedStream := newCloseTrackingConn(stream)
+	reader := &readTrackingConn{Conn: trackedStream, readReturned: make(chan struct{}, 1)}
+	remote, remotePeer := net.Pipe()
+	defer remotePeer.Close()
+	failingRemote := &readErrorConn{Conn: remote, err: errors.New("remote read failed")}
+
+	done := make(chan struct{})
+	go func() {
+		handleUDPStream(reader, failingRemote)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handleUDPStream did not return after the remote read failed")
+	}
+	select {
+	case <-trackedStream.closed:
+	default:
+		t.Fatal("handleUDPStream returned without closing the stream")
+	}
+	select {
+	case <-reader.readReturned:
+	default:
+		t.Fatal("handleUDPStream returned before its stream reader exited")
 	}
 }
 
@@ -666,7 +709,19 @@ func TestHandleStreamDispatches(t *testing.T) {
 	targetAddr := target.Addr().(*net.TCPAddr)
 
 	a, b := net.Pipe()
-	go HandleStream(b) // reads header itself
+	handlerDone := make(chan struct{})
+	go func() {
+		HandleStream(b) // reads header itself
+		close(handlerDone)
+	}()
+	t.Cleanup(func() {
+		_ = a.Close()
+		select {
+		case <-handlerDone:
+		case <-time.After(3 * time.Second):
+			t.Error("dispatched handler did not exit after the test stream closed")
+		}
+	})
 
 	id := testID("127.0.0.1", uint16(targetAddr.Port))
 	_ = WriteProxyInfo(a, ProtoTCP, id)

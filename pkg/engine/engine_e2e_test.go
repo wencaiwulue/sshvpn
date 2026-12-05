@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,34 +30,36 @@ func TestEngineE2E(t *testing.T) {
 		Port: 56788,
 		MTU:  1500,
 	}
-	if err := e.Prepare(ctx, cfg, nil); err != nil {
+	info, err := e.Prepare(ctx, cfg, nil)
+	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	defer e.Close()
-	if len(e.DnsServers()) == 0 {
+	defer func() { _ = e.Close() }()
+	if len(info.DNSServers) == 0 {
 		t.Fatal("no DNS servers from remote resolv.conf")
 	}
 
 	// a fake TUN: net.Pipe bytes are parsed as IP packets by gVisor and
 	// discarded as garbage — the point is that the stack runs and Done()
-	// fires on Stop.
+	// fires on Close.
 	a, b := net.Pipe()
 	defer b.Close()
-	if err := e.Start(a); err != nil {
+	if err := e.Start(Runtime{TUN: a}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	select {
-	case err := <-e.Done():
-		t.Fatalf("engine exited early: %v", err)
+	case <-e.Done():
+		t.Fatalf("engine exited early: %v", e.Wait())
 	case <-time.After(300 * time.Millisecond):
 	}
-	e.Stop()
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 	select {
 	case <-e.Done():
 	case <-time.After(5 * time.Second):
-		t.Fatal("Stop did not unblock Done")
+		t.Fatal("Close did not unblock Done")
 	}
-	_ = a.Close()
 }
 
 func TestPrepareAfterSuccessfulPrepare(t *testing.T) {
@@ -71,45 +74,40 @@ func TestPrepareAfterSuccessfulPrepare(t *testing.T) {
 		Port: 56788,
 		MTU:  1500,
 	}
-	if err := e.Prepare(ctx, cfg, nil); err != nil {
+	if _, err := e.Prepare(ctx, cfg, nil); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	defer e.Close()
+	defer func() { _ = e.Close() }()
 
-	err := e.Prepare(ctx, cfg, nil)
+	_, err := e.Prepare(ctx, cfg, nil)
 	if !errors.Is(err, ErrAlreadyPrepared) {
 		t.Fatalf("second Prepare error = %v, want ErrAlreadyPrepared", err)
-	}
-	select {
-	case <-e.session.CloseChan():
-		t.Fatal("rejected Prepare closed the first session")
-	default:
 	}
 
 	// The rejected call must leave the original engine usable.
 	a, b := net.Pipe()
-	defer a.Close()
 	defer b.Close()
-	if err := e.Start(a); err != nil {
+	if err := e.Start(Runtime{TUN: a}); err != nil {
 		t.Fatalf("start after rejected Prepare: %v", err)
 	}
 	select {
-	case err := <-e.Done():
-		t.Fatalf("engine exited after rejected Prepare: %v", err)
+	case <-e.Done():
+		t.Fatalf("engine exited after rejected Prepare: %v", e.Wait())
 	case <-time.After(300 * time.Millisecond):
 	}
-	e.Stop()
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 	select {
 	case <-e.Done():
 	case <-time.After(5 * time.Second):
-		t.Fatal("Stop did not unblock Done")
+		t.Fatal("Close did not unblock Done")
 	}
 }
 
 // TestEngineLinkClosedFiresDoneE2E is the I1 regression against the real
-// stack: the TUN conn dies (the deadConn read fails once closed) while the
-// SSH tunnel is alive and Stop is never called — Done must fire with "link
-// closed" instead of blocking on session.CloseChan forever.
+// stack: the TUN conn dies while the SSH tunnel is alive and Close is never
+// called — Done must fire with "link closed" instead of blocking forever.
 func TestEngineLinkClosedFiresDoneE2E(t *testing.T) {
 	e := New()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -123,23 +121,21 @@ func TestEngineLinkClosedFiresDoneE2E(t *testing.T) {
 		Port: 56788,
 		MTU:  1500,
 	}
-	if err := e.Prepare(ctx, cfg, nil); err != nil {
+	if _, err := e.Prepare(ctx, cfg, nil); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	defer e.Close()
+	defer func() { _ = e.Close() }()
 
-	// deadConn: the read pump blocks until Close, then fails with the run
-	// context still live — exactly the revoked-VpnService-fd scenario.
 	conn := newDeadConn()
-	if err := e.Start(conn); err != nil {
+	if err := e.Start(Runtime{TUN: conn}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	if err := conn.Close(); err != nil {
 		t.Fatalf("close tun conn: %v", err)
 	}
 	select {
-	case err := <-e.Done():
-		if err == nil || err.Error() != "link closed" {
+	case <-e.Done():
+		if err := e.Wait(); err == nil || !strings.Contains(err.Error(), "link closed") {
 			t.Fatalf("Done must report link closed, got %v", err)
 		}
 	case <-time.After(5 * time.Second):

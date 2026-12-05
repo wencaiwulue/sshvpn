@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"net"
+	"sync"
 	"time"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -23,32 +26,68 @@ var v6ProbeTargets = []string{
 // immediately; a silently-dropped path costs one timeout.
 const v6ProbeTimeout = 4 * time.Second
 
+// ipv6Dial is the probe's network boundary, kept separate so tests can prove
+// that a canceled loser has actually returned before the probe returns.
+var ipv6Dial = func(ctx context.Context, client *gossh.Client, network, target string) (net.Conn, error) {
+	return client.DialContext(ctx, network, target)
+}
+
+type ipv6ProbeResult struct {
+	connected bool
+	err       error
+}
+
 // probeRemoteIPv6 reports whether the SSH server has working IPv6
 // connectivity, measured by dialing public v6 targets through the SSH
-// connection itself. The two dials run CONCURRENTLY and the first success
-// wins (cancelling the other), so a healthy server answers in milliseconds
-// and the worst case is a single timeout.
-func probeRemoteIPv6(ctx context.Context, client *gossh.Client) bool {
+// connection itself. Network refusal and timeout are ordinary negative
+// capability results; a probe panic is returned as a terminal PanicError.
+// The two dials run CONCURRENTLY and the first success wins (cancelling the
+// other), and both probe goroutines are joined before returning.
+func probeRemoteIPv6(ctx context.Context, client *gossh.Client) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	results := make(chan bool, len(v6ProbeTargets))
+	results := make(chan ipv6ProbeResult, len(v6ProbeTargets))
+	var workers sync.WaitGroup
 	for _, target := range v6ProbeTargets {
+		workers.Add(1)
 		go func(target string) {
+			defer workers.Done()
+			result := ipv6ProbeResult{}
+			defer func() {
+				if value := recover(); value != nil {
+					result.connected = false
+					result.err = newPanicError("ipv6-probe", value)
+				}
+				results <- result
+			}()
 			dctx, dcancel := context.WithTimeout(ctx, v6ProbeTimeout)
-			conn, err := client.DialContext(dctx, "tcp6", target)
-			dcancel()
-			results <- err == nil
+			defer dcancel()
+			conn, err := ipv6Dial(dctx, client, "tcp6", target)
+			result.connected = err == nil
 			if err == nil {
 				_ = conn.Close()
 			}
 		}(target)
 	}
 
+	connected := false
+	var probeErr error
 	for range v6ProbeTargets {
-		if <-results {
-			return true // cancels the in-flight dial via defer cancel()
+		result := <-results
+		if result.err != nil {
+			probeErr = errors.Join(probeErr, result.err)
+			cancel()
+			continue
+		}
+		if result.connected {
+			connected = true
+			cancel()
 		}
 	}
-	return false
+	workers.Wait()
+	if probeErr != nil {
+		return false, probeErr
+	}
+	return connected, nil
 }

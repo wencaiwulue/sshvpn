@@ -2,14 +2,13 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 
-	"github.com/miekg/dns"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/wencaiwulue/sship/pkg/config"
-	pkgdns "github.com/wencaiwulue/sship/pkg/dns"
 	"github.com/wencaiwulue/sship/pkg/engine"
 	"github.com/wencaiwulue/sship/pkg/tun"
 	"github.com/wencaiwulue/sship/pkg/util"
@@ -18,37 +17,33 @@ import (
 // Connect brings up the VPN: engine.Prepare (SSH, remote DNS, router,
 // tunnel) → TUN + local DNS (CLI bootstrap) → engine.Start (gVisor stack +
 // forwarders) → wait for ctx or tunnel death.
-func Connect(ctx context.Context, cfg *config.ClientConfig) error {
+func Connect(ctx context.Context, cfg *config.ClientConfig) (result error) {
 	e := engine.New()
-
-	// 1-4. SSH connection, remote resolv.conf, router, yamux tunnel
-	if err := e.Prepare(ctx, engine.Config{
-		SSH:  cfg.SSH,
-		Mode: cfg.Mode,
-		PAC:  cfg.PAC,
-		Port: cfg.Port,
-		// gVisor link MTU. The endpoint now takes its MTU from the
-		// config instead of hard-coding the constant, so the CLI must
-		// pass it explicitly to keep the pre-engine value (1451) — the
-		// TUN device itself is still created at 1500 below.
-		MTU: config.DefaultMTU,
-		// --install-server: bootstrap the server on the remote host if it
-		// isn't running yet; Version selects the matching release asset.
-		InstallServer: cfg.InstallServer,
-		Version:       cfg.Version,
-	}, nil); err != nil {
+	engineConfig := engine.Config{
+		SSH: cfg.SSH, Mode: cfg.Mode, PAC: cfg.PAC, Port: cfg.Port,
+		MTU: config.DefaultMTU, InstallServer: cfg.InstallServer, Version: cfg.Version,
+	}
+	info, err := e.Prepare(ctx, engineConfig, nil)
+	if err != nil {
 		return err
 	}
-	// Release the SSH connection and tunnel if the CLI bootstrap below
-	// fails before Start (after Start the engine's Done() watcher owns
-	// teardown and Close is a no-op).
-	defer e.Close()
 
-	// 5. TUN device with routes for extra CIDRs and remote DNS servers
-	// IPv6 capability fallback: if the server itself has no IPv6, dual-stack
-	// silently degrades to IPv4-only (instead of black-holing v6 flows), and
-	// an explicit ipv6-only request is rejected as unworkable.
-	if !e.RemoteIPv6() {
+	var runtime engine.Runtime
+	startCalled := false
+	defer func() {
+		if startCalled {
+			return
+		}
+		result = errors.Join(result, e.Close())
+		if runtime.Network != nil {
+			result = errors.Join(result, runtime.Network.Restore())
+		}
+		if runtime.TUN != nil {
+			result = errors.Join(result, runtime.TUN.Close())
+		}
+	}()
+
+	if !info.RemoteIPv6 {
 		switch cfg.Stack {
 		case string(config.DualStack):
 			log.Warnf("server has no IPv6 connectivity; using IPv4 only")
@@ -57,8 +52,7 @@ func Connect(ctx context.Context, cfg *config.ClientConfig) error {
 			return fmt.Errorf("server has no IPv6 connectivity; ipv6-only mode cannot work")
 		}
 	}
-	resolvConf := dnsConfigFromEngine(e)
-	tunConf, err := buildTunConf(cfg, resolvConf)
+	tunConf, err := buildTunConf(cfg, info.DNSServers)
 	if err != nil {
 		return err
 	}
@@ -66,58 +60,41 @@ func Connect(ctx context.Context, cfg *config.ClientConfig) error {
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	tunConn, err := listener.Accept()
 	if err != nil {
 		return err
 	}
-	defer tunConn.Close()
+	_ = listener.Close()
+	runtime.TUN = tunConn
+
 	device, err := util.GetTunDevice(listener.Addr().(*net.IPAddr).IP)
 	if err != nil {
 		return err
 	}
-
-	// 6. DNS
-	if err := pkgdns.Append(ctx, *resolvConf, device); err != nil {
+	guard, err := newDNSGuard(ctx, info.DNSServers, device)
+	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := pkgdns.Remove(context.Background(), *resolvConf, device); err != nil {
-			log.Error(err)
-		}
-	}()
+	runtime.Network = guard
+	runtime.OnDNSAnswer = newDNSAnswerRouter(device.Name)
 
-	// 7. gVisor stack + forwarders run in the engine. DNS-answer route
-	// pinning is CLI-only (Android is full-tunnel via VpnService.Builder);
-	// it must be set before Start, which passes it to the UDP forwarder.
-	e.OnDNSAnswer = newDNSAnswerRouter(device.Name)
-	if err := e.Start(tunConn); err != nil {
+	startCalled = true
+	if err := e.Start(runtime); err != nil {
 		return err
 	}
-
 	log.Infof("sship is up, press ctrl-c to stop")
-
-	// 8. block until ctx done or tunnel death
 	select {
 	case <-ctx.Done():
-		e.Stop()
-		return ctx.Err()
-	case err := <-e.Done():
-		return err
+		return errors.Join(ctx.Err(), e.Close())
+	case <-e.Done():
+		return e.Wait()
 	}
-}
-
-// dnsConfigFromEngine rebuilds the miekg ClientConfig consumed by the CLI
-// bootstrap. Only Servers is read (by buildTunConf and pkgdns.Append/Remove);
-// the engine is the single source of the remote resolv.conf now.
-func dnsConfigFromEngine(e *engine.Engine) *dns.ClientConfig {
-	return &dns.ClientConfig{Servers: e.DnsServers()}
 }
 
 // buildTunConf builds the TUN device config: addresses per stack setting,
-// routes for the configured extra CIDRs and /32 routes for the remote DNS
-// servers.
-func buildTunConf(cfg *config.ClientConfig, resolvConf *dns.ClientConfig) (tun.Config, error) {
+// routes for the configured extra CIDRs and host routes for remote DNS servers.
+func buildTunConf(cfg *config.ClientConfig, servers []string) (tun.Config, error) {
 	var routes []tun.Route
 	for _, r := range cfg.ExtraCIDR {
 		_, c, err := net.ParseCIDR(r)
@@ -126,7 +103,7 @@ func buildTunConf(cfg *config.ClientConfig, resolvConf *dns.ClientConfig) (tun.C
 		}
 		routes = append(routes, tun.Route{Dst: *c})
 	}
-	for _, server := range resolvConf.Servers {
+	for _, server := range servers {
 		ip := net.ParseIP(server)
 		if ip == nil {
 			continue

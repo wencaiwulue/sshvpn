@@ -2,11 +2,15 @@
 package mode
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackwakefield/gopac"
 )
@@ -25,20 +29,40 @@ type PAC struct {
 	mu     sync.Mutex // gopac's FindProxy is not documented as goroutine-safe
 }
 
+const pacHTTPTimeout = 30 * time.Second
+
+var pacHTTPClient = &http.Client{Timeout: pacHTTPTimeout}
+
 // Load parses a PAC from a local file path or an http(s):// URL.
 // An empty path loads the built-in rules (bypass local/private networks).
-func Load(path string) (*PAC, error) {
+func Load(ctx context.Context, path string) (*PAC, error) {
 	if path == "" {
 		return loadString(builtinPAC)
 	}
 	p := &PAC{parser: new(gopac.Parser)}
-	var err error
-	if u, uerr := url.Parse(path); uerr == nil && (u.Scheme == "http" || u.Scheme == "https") {
-		err = p.parser.ParseUrl(path)
-	} else {
-		err = p.parser.Parse(path)
+	if u, err := url.Parse(path); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, fmt.Errorf("parse PAC %s: %w", path, err)
+		}
+		resp, err := pacHTTPClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("parse PAC %s: %w", path, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("parse PAC %s: HTTP %s", path, resp.Status)
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("parse PAC %s: %w", path, err)
+		}
+		if err := p.parser.ParseBytes(body); err != nil {
+			return nil, fmt.Errorf("parse PAC %s: %w", path, err)
+		}
+		return p, nil
 	}
-	if err != nil {
+	if err := p.parser.Parse(path); err != nil {
 		return nil, fmt.Errorf("parse PAC %s: %w", path, err)
 	}
 	return p, nil

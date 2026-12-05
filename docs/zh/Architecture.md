@@ -20,6 +20,7 @@ sship/
 │   ├── server/              # 服务端编排：yamux accept、出口拨号
 │   ├── dns/                 # 三平台 DNS 处理 + resolv.conf 解析器
 │   └── mode/                # 分流（global / pac）
+├── internal/lifecycle/      # 受监督 actor、子资源清理与完成同步
 ├── deploy/                  # systemd 模板
 ├── examples/                # client.yaml、server.yaml、proxy.pac
 └── e2e/                     # docker-compose（sshd + httpbin）+ e2e 测试
@@ -75,8 +76,9 @@ PAC 判定输入是目标 **IP**（DNS 经由隧道解析），因此 PAC 规则
 PAC 启动时解析失败 → 报错退出（不静默回退全局）；运行中单次判定失败 →
 该连接走隧道并记 warning。
 
-### 故障路径
+### 受监督的生命周期清理
 
-SSH 断 → channel 关 → yamux session 报错 → 客户端清理 TUN/路由/DNS →
-非零码退出（systemd `Restart` 依赖此行为）。yamux 自带 keepalive，
-解决死链不感知问题。
+Prepare/Start 工作协程由同一个 Engine actor 监督。Close 停止接收新流、取消拨号、
+关闭网络栈和传输层、等待所有流退出、恢复 NetworkGuard、关闭 TUN，随后等待
+TUN/网络栈工作协程退出。Done 和 Connect 只在该序列完成后返回。正常 TCP 半关闭
+行为保持不变。
