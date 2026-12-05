@@ -87,7 +87,8 @@ func TestEngineRepeatedStartClosesOnlyRejectedConn(t *testing.T) {
 	left2, right2 := net.Pipe()
 	t.Cleanup(func() { _ = right1.Close(); _ = right2.Close() })
 	first := &closeCountingConn{Conn: left1}
-	second := &closeCountingConn{Conn: left2}
+	closeErr := errors.New("rejected conn close")
+	second := &closeCountingConn{Conn: left2, closeErr: closeErr}
 	calls := 0
 	newFileConn = func(int, int) (net.Conn, error) {
 		calls++
@@ -104,8 +105,12 @@ func TestEngineRepeatedStartClosesOnlyRejectedConn(t *testing.T) {
 	if err := e.Start(7, 1500, nil); err != nil {
 		t.Fatalf("first Start: %v", err)
 	}
-	if err := e.Start(8, 1500, nil); !errors.Is(err, core.ErrAlreadyStarted) {
+	err := e.Start(8, 1500, nil)
+	if !errors.Is(err, core.ErrAlreadyStarted) {
 		t.Fatalf("second Start = %v, want ErrAlreadyStarted", err)
+	}
+	if !errors.Is(err, closeErr) {
+		t.Fatalf("second Start = %v, want rejected conn close error", err)
 	}
 	if second.closes != 1 {
 		t.Fatalf("rejected conn closed %d times, want exactly once", second.closes)
@@ -204,12 +209,13 @@ func TestEngineStopWaitsForConcurrentStartEventRegistration(t *testing.T) {
 
 type closeCountingConn struct {
 	net.Conn
-	closes int
+	closes   int
+	closeErr error
 }
 
 func (c *closeCountingConn) Close() error {
 	c.closes++
-	return c.Conn.Close()
+	return errors.Join(c.Conn.Close(), c.closeErr)
 }
 
 func TestAndroidDNSServers(t *testing.T) {

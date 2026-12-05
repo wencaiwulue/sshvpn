@@ -19,20 +19,30 @@ import (
 	"github.com/wencaiwulue/sship/pkg/tun"
 )
 
-var newStackRuntime = newStack
+var (
+	newStackRuntime = newStack
+	newGVisorStack  = stack.New
+	newTunEndpoint  = tun.NewTunEndpoint
+)
 
 // newStack creates the gVisor network stack attached to tunConn via a TUN
 // link endpoint. Every failure returns the non-nil partial runtime after its
 // idempotent close; the caller owns closing TUN before calling wait.
-func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (*stackRuntime, error) {
-	runtime := &stackRuntime{}
-	runtime.link, runtime.linkDead = tun.NewTunEndpoint(ctx, tunConn, mtu)
+func newStack(ctx context.Context, tunConn net.Conn, mtu uint32) (runtime *stackRuntime, err error) {
+	runtime = &stackRuntime{}
+	defer func() {
+		if value := recover(); value != nil {
+			runtime.close()
+			err = newPanicError("start", value)
+		}
+	}()
+	runtime.link, runtime.linkDead = newTunEndpoint(ctx, tunConn, mtu)
 	fail := func(err error) (*stackRuntime, error) {
 		runtime.close()
 		return runtime, err
 	}
 
-	runtime.stack = stack.New(stack.Options{
+	runtime.stack = newGVisorStack(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
 			ipv4.NewProtocol,
 			ipv6.NewProtocol,

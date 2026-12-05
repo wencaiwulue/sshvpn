@@ -230,7 +230,7 @@ func (e *Engine) Start(fd int32, mtu int32, l EventListener) error {
 	defer e.eventsMu.Unlock()
 	if err := e.eng.Start(engine.Runtime{TUN: conn}); err != nil {
 		if errors.Is(err, engine.ErrAlreadyStarted) {
-			_ = conn.Close()
+			return errors.Join(err, conn.Close())
 		}
 		return err
 	}

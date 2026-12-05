@@ -718,6 +718,42 @@ func TestEngineStartPanicAfterPartialDataPlaneClosesResources(t *testing.T) {
 	}
 }
 
+func TestEngineStackConstructorPanicClosesPartialRuntime(t *testing.T) {
+	e := prepareTestEngine(t, Config{})
+	oldNewGVisorStack, oldNewTunEndpoint := newGVisorStack, newTunEndpoint
+	t.Cleanup(func() { newGVisorStack, newTunEndpoint = oldNewGVisorStack, oldNewTunEndpoint })
+	linkClosed := make(chan struct{})
+	newTunEndpoint = func(ctx context.Context, conn net.Conn, mtu uint32) (stack.LinkEndpoint, <-chan struct{}) {
+		link, dead := oldNewTunEndpoint(ctx, conn, mtu)
+		return &trackingLinkEndpoint{LinkEndpoint: link, closed: linkClosed}, dead
+	}
+	newGVisorStack = func(stack.Options) *stack.Stack { panic("stack constructor boom") }
+
+	conn := newDeadConn()
+	guard := &recordingGuard{}
+	err := e.Start(Runtime{TUN: conn, Network: guard})
+	var panicErr *lifecycle.PanicError
+	if !errors.As(err, &panicErr) || !strings.Contains(err.Error(), "stack constructor boom") {
+		t.Fatalf("Start = %v, want original stack constructor panic", err)
+	}
+	select {
+	case <-linkClosed:
+	default:
+		t.Fatal("Start returned before the constructor-local TUN link closed")
+	}
+	if !conn.isClosed() || guard.restores.Load() != 1 {
+		t.Fatal("stack constructor panic did not consume Runtime")
+	}
+	select {
+	case <-e.Done():
+	default:
+		t.Fatal("stack constructor panic did not reach terminal Done")
+	}
+	if !errors.As(e.Wait(), &panicErr) || !strings.Contains(e.Wait().Error(), "stack constructor boom") {
+		t.Fatalf("Wait = %v, want stable stack constructor panic", e.Wait())
+	}
+}
+
 func TestEnginePrepareWorkerPanic(t *testing.T) {
 	oldDial := dialSSHRemote
 	t.Cleanup(func() { dialSSHRemote = oldDial })
